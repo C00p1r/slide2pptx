@@ -39,14 +39,17 @@ class UNet(nn.Module):
         return self.head(x)                                  # logits: [inside, edge]
 
 
-def seg_loss(logits, inside, edge, edge_w=None, text=None, edge_weight=5.0):
+def seg_loss(logits, inside, edge, edge_w=None, text=None, edge_weight=5.0, stroke=None):
     """BCE + soft Dice on each map. Edges are rare, so they get a larger positive weight;
     edge_w (per pixel) further boosts box/box boundaries, which separate nested boxes.
-    A third output channel, when present, is the text map."""
+    A third output channel, when present, is the text map; a fourth (v4) is the stroke map
+    (arrows, connectors and line-drawn icons, which are objects but not closed regions)."""
     loss = 0
     maps = [(inside, 1.0, None), (edge, edge_weight, edge_w)]
     if text is not None and logits.shape[1] > 2:
         maps.append((text, 2.0, None))
+    if stroke is not None and logits.shape[1] > 3:            # v4: arrows / line icons
+        maps.append((stroke, 3.0, None))
     for k, (y, pw, w) in enumerate(maps):
         z = logits[:, k]
         loss = loss + F.binary_cross_entropy_with_logits(z, y, weight=w, pos_weight=torch.tensor(pw, device=z.device))

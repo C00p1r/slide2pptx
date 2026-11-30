@@ -33,6 +33,9 @@ def load_unet(path, dev):
 @torch.no_grad()
 def predict_maps(model, img, dev, with_text=False):
     p = torch.sigmoid(model(to_tensor(img)[None].to(dev)))[0].cpu().numpy()
+    if with_text == "all":                                  # inside, edge, text, stroke
+        z = np.zeros_like(p[0])
+        return p[0], p[1], (p[2] if len(p) > 2 else z), (p[3] if len(p) > 3 else z)
     if with_text:
         return p[0], p[1], (p[2] if len(p) > 2 else np.zeros_like(p[0]))
     return p[0], p[1]

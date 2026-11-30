@@ -11,7 +11,7 @@ Returns objects as dicts: box (x0, y0, x1, y1 at the image size given), cls, sco
 import numpy as np
 import torch
 
-from .boxes import masks_to_boxes, text_to_boxes
+from .boxes import masks_to_boxes, stroke_to_boxes, text_to_boxes
 from .data import candidate_pairs, obj_input, pair_input
 from .evaluate import predict_maps
 from .model import ClsNet, OBJ_CLASSES
@@ -43,11 +43,12 @@ class UnionFind:
 @torch.no_grad()
 def run(img, unet, pairnet=None, clsnet=None, dev="cpu", min_side=8):
     H, W = img.shape[:2]
-    inside, edge, text = predict_maps(unet, img, dev, with_text=True)
+    inside, edge, text, stroke = predict_maps(unet, img, dev, with_text="all")
     regions = masks_to_boxes(inside, edge, min_side=min_side)
+    strokes = stroke_to_boxes(stroke, min_side=min_side)           # empty for a v3 U-Net
     texts = text_to_boxes(text)
-    boxes = np.concatenate([regions, texts], 0) if len(texts) else regions
-    is_text = np.r_[np.zeros(len(regions), bool), np.ones(len(texts), bool)]
+    boxes = np.concatenate([regions, strokes, texts], 0)
+    is_text = np.r_[np.zeros(len(regions) + len(strokes), bool), np.ones(len(texts), bool)]
     n = len(boxes)
     objs, grps = UnionFind(n), UnionFind(n)
     if pairnet is not None and n > 1:

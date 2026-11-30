@@ -21,19 +21,19 @@ def to_tensor(img):
 class SegStream(IterableDataset):
     """(image, inside, edge, edge_weight) for Level 1. edge_weight boosts box/box boundaries."""
 
-    def __init__(self, W=512, H=288, exclude=(), bg_dir=None, seed=0, inner_weight=5.0, extras=True):
+    def __init__(self, W=512, H=288, exclude=(), bg_dir=None, seed=0, inner_weight=5.0, extras=True, strokes=True):
         self.W, self.H, self.exclude, self.seed = W, H, tuple(exclude), seed
-        self.inner_weight, self.extras = inner_weight, extras
+        self.inner_weight, self.extras, self.strokes = inner_weight, extras, strokes
         self.bg = sorted(glob.glob(f"{bg_dir}/*.png") + glob.glob(f"{bg_dir}/*.jpg")) if bg_dir else []
 
     def __iter__(self):
         rng = _rng(self.seed)
         while True:
-            s = scene(rng, self.W, self.H, self.exclude, self.bg, extras=self.extras)
+            s = scene(rng, self.W, self.H, self.exclude, self.bg, extras=self.extras, strokes=self.strokes)
             e = torch.from_numpy(s["edge"])
             yield (to_tensor(s["image"]), torch.from_numpy(s["inside"]).float(),
                    (e > 0).float(), 1 + self.inner_weight * (e == 2).float(),
-                   torch.from_numpy(s["text"]).float())
+                   torch.from_numpy(s["text"]).float(), torch.from_numpy(s["stroke"]).float())
 
 
 # ------------------------------------------------------------------ Level 2 pairs
@@ -108,7 +108,7 @@ class PairStream(IterableDataset):
         rng = _rng(self.seed)
         while True:
             s = scene(rng, self.W, self.H, self.exclude, extras=self.three_way)
-            bx = s["boxes"] + (s["texts"] if self.three_way else [])
+            bx = s["boxes"] + (s["texts"] + s["strokes"] if self.three_way else [])
             pairs = candidate_pairs([b["box"] for b in bx], self.W, self.H)
             if not pairs:
                 continue
@@ -162,7 +162,7 @@ def objects(s):
     """Ground-truth objects of a scene: (union box, class id) per object id."""
     from .model import OBJ_CLASSES
     by = {}
-    for b in s["boxes"] + s["texts"]:
+    for b in s["boxes"] + s["texts"] + s.get("strokes", []):
         o = by.setdefault(b["obj"], [list(b["box"]), b["cls"]])
         o[0] = [min(o[0][0], b["box"][0]), min(o[0][1], b["box"][1]),
                 max(o[0][2], b["box"][2]), max(o[0][3], b["box"][3])]

@@ -425,13 +425,14 @@ def _layout(rng, W, H):
     return top, areas
 
 
-def _distractors(rng, img, W, H, centers):
-    """Open strokes that are NOT boxes: connectors, arrows, underlines, scribbles."""
+def _distractors(rng, img, W, H, centers, connectors=True):
+    """Open strokes that are NOT boxes: connectors, arrows, underlines, scribbles.
+    With v4 data (connectors=False) arrows are labelled objects, so only scribbles stay here."""
     col = _rand_color(rng)
     for _ in range(int(rng.integers(0, 5))):
         a = np.zeros((H, W), np.float32)
         t = int(rng.integers(1, 4))
-        if len(centers) >= 2 and rng.random() < 0.6:          # connector between two widgets
+        if connectors and len(centers) >= 2 and rng.random() < 0.6:   # connector between two widgets
             i, j = rng.choice(len(centers), 2, replace=False)
             p0, p1 = np.array(centers[i]), np.array(centers[j])
             if rng.random() < 0.5:                             # elbow connector
@@ -451,6 +452,130 @@ def _distractors(rng, img, W, H, centers):
             p = np.cumsum(rng.normal(0, 30, (n, 2)), 0) + rng.uniform([0, 0], [W, H])
             cv2.polylines(a, _ipts(p.astype(np.float32)), False, 1.0, t, cv2.LINE_AA, shift=S)
         _over(img, col, a)
+
+
+# ------------------------------------------------------------------ arrows and line icons (v4)
+#
+# Real labels count arrows, connectors and line-drawn clip art as objects (shape / icon), so
+# they are drawn here as labelled objects with their own target map ("stroke"), separate from
+# the closed-region "inside" map. Scribbles and underlines stay unlabelled distractors.
+
+def _bezier(p0, c, p1, n=40):
+    t = np.linspace(0, 1, n)[:, None]
+    return ((1 - t) ** 2 * p0 + 2 * (1 - t) * t * c + t ** 2 * p1).astype(np.float32)
+
+
+def _arrow_alpha(rng, H, W, pts, t, head=True, both=False, dashed=False):
+    a = _stroke_alpha((H, W), pts, t, closed=False, dashed=dashed)
+    hs = rng.uniform(2.5, 4.5) * max(t, 1.5)
+    ends = [(pts[-1], pts[-1] - pts[-2])] + ([(pts[0], pts[0] - pts[1])] if both else [])
+    for tip, d in (ends if head else []):
+        d = d / (np.linalg.norm(d) + 1e-6) * hs
+        nrm = np.array([-d[1], d[0]]) * 0.6
+        tri = np.stack([tip, tip - d + nrm, tip - d - nrm]).astype(np.float32)
+        if rng.random() < 0.7:
+            a = np.maximum(a, _fill_alpha((H, W), tri))
+        else:                                                  # open "V" head
+            a = np.maximum(a, _stroke_alpha((H, W), tri[[1, 0, 2]], t, closed=False))
+    return a
+
+
+def _connector_pts(rng, r1, r2, gap):
+    """Points of an arrow from rectangle r1 to r2 (x, y, w, h) that stays outside both."""
+    x1, y1, w1, h1 = r1
+    x2, y2, w2, h2 = r2
+    if x1 + w1 + 2 * gap < x2 or x2 + w2 + 2 * gap < x1:       # side by side: horizontal
+        lo, hi = max(y1, y2), min(y1 + h1, y2 + h2)
+        cy = (lo + hi) / 2 if hi > lo else None
+        if x1 < x2:
+            a, b = x1 + w1 + gap, x2 - gap
+        else:
+            a, b = x1 - gap, x2 + w2 + gap
+        if cy is not None and rng.random() < 0.7:
+            return np.array([[a, cy], [b, cy]], np.float32)
+        return np.array([[a, y1 + h1 / 2], [(a + b) / 2, y1 + h1 / 2], [(a + b) / 2, y2 + h2 / 2],
+                         [b, y2 + h2 / 2]], np.float32)
+    if y1 + h1 + 2 * gap < y2 or y2 + h2 + 2 * gap < y1:       # stacked: vertical
+        lo, hi = max(x1, x2), min(x1 + w1, x2 + w2)
+        cx = (lo + hi) / 2 if hi > lo else x1 + w1 / 2
+        a, b = (y1 + h1 + gap, y2 - gap) if y1 < y2 else (y1 - gap, y2 + h2 + gap)
+        return np.array([[cx, a], [cx, b]], np.float32)
+    return None
+
+
+def _arc_pts(rng, r1, r2, gap):
+    """Curved arrow over (or under) two neighbouring rectangles, like a cycle diagram."""
+    x1, y1, w1, h1 = r1
+    x2, y2, w2, h2 = r2
+    up = rng.random() < 0.6
+    ya = min(y1, y2) - gap if up else max(y1 + h1, y2 + h2) + gap
+    p0 = np.array([x1 + w1 * rng.uniform(0.5, 0.8), ya], np.float32)
+    p1 = np.array([x2 + w2 * rng.uniform(0.2, 0.5), ya], np.float32)
+    lift = rng.uniform(0.2, 0.5) * abs(p1[0] - p0[0]) * (-1 if up else 1)
+    return _bezier(p0, np.array([(p0[0] + p1[0]) / 2, ya + 2 * lift], np.float32), p1)
+
+
+def _free_arrow(rng, W, H):
+    L = rng.uniform(0.05, 0.18) * W
+    p0 = rng.uniform([0.05 * W, 0.15 * H], [0.95 * W, 0.95 * H]).astype(np.float32)
+    ang = rng.choice([0, 90, 180, 270]) if rng.random() < 0.6 else rng.uniform(0, 360)
+    d = np.array([np.cos(np.deg2rad(ang)), np.sin(np.deg2rad(ang))], np.float32) * L
+    if rng.random() < 0.5:
+        return np.stack([p0, p0 + d])
+    nrm = np.array([-d[1], d[0]]) * rng.uniform(-0.6, 0.6)
+    return _bezier(p0, p0 + d / 2 + nrm, p0 + d)
+
+
+def _line_icon(rng, H, W, x, y, s, t):
+    """Clip-art drawn with lines: a few open arcs, polylines and small loops in an s x s square."""
+    a = np.zeros((H, W), np.float32)
+    for _ in range(int(rng.integers(2, 6))):
+        k = rng.random()
+        if k < 0.35:                                           # open arc / hook (paper clip, handle)
+            cx, cy = x + rng.uniform(0.2, 0.8) * s, y + rng.uniform(0.2, 0.8) * s
+            r = rng.uniform(0.15, 0.4) * s
+            a0 = rng.uniform(0, 360)
+            th = np.deg2rad(np.linspace(a0, a0 + rng.uniform(120, 320), 30))
+            poly = np.stack([cx + r * np.cos(th), cy + r * np.sin(th)], 1)
+        elif k < 0.7:                                          # zig-zag / bent line
+            n = int(rng.integers(2, 5))
+            poly = rng.uniform([x, y], [x + s, y + s], (n, 2))
+        else:                                                  # small closed loop
+            ww, hh = rng.uniform(0.2, 0.5, 2) * s
+            poly = _wobble(rng, _ellipse(x + rng.uniform(0, s - ww), y + rng.uniform(0, s - hh), ww, hh), 0.5)
+            a = np.maximum(a, _stroke_alpha((H, W), poly.astype(np.float32), t, closed=True))
+            continue
+        a = np.maximum(a, _stroke_alpha((H, W), poly.astype(np.float32), t, closed=False))
+    return a
+
+
+def _stroke_objects(rng, img, W, H, rects, bg_col):
+    """Draw labelled arrows / connectors / line icons. Returns [(alpha, cls, kind)]."""
+    out = []
+    col = _rand_color(rng, bg_col, 120)                        # one arrow colour per slide, usually
+    t = float(rng.uniform(1, 4))
+    gap = rng.uniform(2, 8)
+    pairs = [(i, j) for i in range(len(rects)) for j in range(len(rects)) if i != j]
+    rng.shuffle(pairs)
+    n_conn = int(rng.integers(0, 4))
+    for i, j in pairs[:n_conn * 2]:
+        if len([o for o in out if o[2] != "line_icon"]) >= n_conn:
+            break
+        pts = _arc_pts(rng, rects[i], rects[j], gap) if rng.random() < 0.35 else \
+            _connector_pts(rng, rects[i], rects[j], gap)
+        if pts is None or np.hypot(*(pts[-1] - pts[0])) < 12:
+            continue
+        out.append((_arrow_alpha(rng, H, W, pts, t, both=rng.random() < 0.1, dashed=rng.random() < 0.15),
+                    "shape", "arrow"))
+    for _ in range(int(rng.integers(0, 3)) if rng.random() < 0.5 else 0):
+        out.append((_arrow_alpha(rng, H, W, _free_arrow(rng, W, H), float(rng.uniform(1, 4))), "shape", "arrow"))
+    for _ in range(int(rng.integers(0, 3)) if rng.random() < 0.4 else 0):
+        s = rng.uniform(0.03, 0.09) * W
+        x, y = rng.uniform(0, W - s), rng.uniform(0, H - s)
+        out.append((_line_icon(rng, H, W, x, y, s, float(rng.uniform(1, 2.5))), "icon", "line_icon"))
+    for a, _, _ in out:
+        _over(img, col if rng.random() < 0.8 else _rand_color(rng, bg_col, 120), a)
+    return out
 
 
 # ------------------------------------------------------------------ icons, pictures, illustrations
@@ -507,8 +632,9 @@ def _illustration(rng, img, x, y, w, h, allowed, bg_col):
 
 # ------------------------------------------------------------------ scene
 
-def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True):
-    """extras=False reproduces the v1/v2 data (no tables, pictures, illustrations, icons)."""
+def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True):
+    """extras=False reproduces the v1/v2 data (no tables, pictures, illustrations, icons).
+    strokes=False drops the v4 labelled arrows and line icons (the v3 data)."""
     allowed = [s for s in STYLES if s not in set(exclude)]
     img, bg_col = _background(rng, W, H, bg_files)
     top, areas = _layout(rng, W, H)
@@ -524,7 +650,7 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True):
                                extras))
     centers = [(x + w / 2, y + h / 2) for x, y, w, h in areas]
     if rng.random() < 0.5:
-        _distractors(rng, img, W, H, centers)
+        _distractors(rng, img, W, H, centers, connectors=not (extras and strokes))
 
     masks, boxes = [], []
     n_obj = 0
@@ -622,6 +748,8 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True):
         text_items.append((rng.uniform(0, W - tw), rng.uniform(0, H - th), tw, th, _rand_color(rng, bg_col, 150),
                            "text", -1))
 
+    stroke_objs = _stroke_objects(rng, img, W, H, areas, bg_col) if extras and strokes else []
+
     tc, ta, text_mask, blocks = _text_layer(rng, W, H, text_items)
     img = img * (1 - ta[..., None]) + tc * ta[..., None]
     n_groups = len(widgets)
@@ -643,11 +771,21 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True):
     for t in texts:                                            # text objects get ids after the boxes
         t["obj"] = n_obj
         n_obj += 1
+    stroke = np.zeros((H, W), np.uint8)
+    strokes = []
+    for a, cls, kind in stroke_objs:                           # visible part (text is drawn on top)
+        m = (a > 0.3) & (ta < 0.5)
+        bb = mask_box(m)
+        if bb is None or max(bb[2] - bb[0], bb[3] - bb[1]) < MIN_BOX:
+            continue
+        stroke[m] = 1
+        strokes.append(dict(box=bb, group=n_groups + len(texts) + len(strokes), obj=n_obj, cls=cls, kind=kind))
+        n_obj += 1
 
     edge = _instance_edges(inst)
     img = _degrade(rng, np.clip(img, 0, 255).astype(np.uint8))
     return dict(image=img, inside=(inst > 0).astype(np.uint8), edge=edge, inst=inst, boxes=boxes,
-                text=text_mask, texts=texts)
+                text=text_mask, texts=texts, stroke=stroke, strokes=strokes)
 
 
 def _instance_edges(inst, width=2):

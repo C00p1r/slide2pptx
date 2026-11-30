@@ -41,6 +41,8 @@ def main():
                          "'no': start over; or a path to a checkpoint to start from (weights only)")
     ap.add_argument("--v2", action="store_true",
                     help="v2 data and models: no tables/pictures/icons, no text channel, 2-way grouping")
+    ap.add_argument("--v3", action="store_true",
+                    help="v3 data: no labelled arrows / line icons, U-Net without the stroke channel")
     ap.add_argument("--init-from", default=None,
                     help="start a new run from another checkpoint's weights; layers whose shape changed "
                          "(e.g. the U-Net head growing a text channel) keep the overlapping part")
@@ -51,8 +53,8 @@ def main():
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     v3 = not a.v2
     if a.level == "seg":
-        model = UNet(base=a.base, out=3 if v3 else 2)
-        ds = SegStream(W, H, a.exclude_styles, a.bg_dir, inner_weight=a.inner_weight, extras=v3)
+        model = UNet(base=a.base, out=(3 if a.v3 else 4) if v3 else 2)
+        ds = SegStream(W, H, a.exclude_styles, a.bg_dir, inner_weight=a.inner_weight, extras=v3, strokes=not a.v3)
     elif a.level == "group":
         model = PairNet(n_out=len(PAIR_CLASSES) if v3 else 1)
         ds = PairStream(W, H, a.exclude_styles, three_way=v3)
@@ -99,8 +101,9 @@ def main():
         batch = [t.to(dev, non_blocking=True) for t in batch]
         with torch.autocast(dev, enabled=dev == "cuda"):
             if a.level == "seg":
-                img, inside, edge, edge_w, text = batch
-                loss = seg_loss(model(img).float(), inside, edge, edge_w, text if v3 else None)
+                img, inside, edge, edge_w, text, stroke = batch
+                loss = seg_loss(model(img).float(), inside, edge, edge_w, text if v3 else None,
+                                stroke=stroke if v3 and not a.v3 else None)
             elif a.level == "group" and not v3:
                 x, geo, y = batch
                 loss = torch.nn.functional.binary_cross_entropy_with_logits(model(x, geo).float(), y)
