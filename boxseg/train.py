@@ -43,6 +43,8 @@ def main():
                     help="v2 data and models: no tables/pictures/icons, no text channel, 2-way grouping")
     ap.add_argument("--v3", action="store_true",
                     help="v3 data: no labelled arrows / line icons, U-Net without the stroke channel")
+    ap.add_argument("--assets", default=None,
+                    help="v5: folder from tools/fetch_assets.py (real icons, photos, textures)")
     ap.add_argument("--init-from", default=None,
                     help="start a new run from another checkpoint's weights; layers whose shape changed "
                          "(e.g. the U-Net head growing a text channel) keep the overlapping part")
@@ -54,13 +56,14 @@ def main():
     v3 = not a.v2
     if a.level == "seg":
         model = UNet(base=a.base, out=(3 if a.v3 else 4) if v3 else 2)
-        ds = SegStream(W, H, a.exclude_styles, a.bg_dir, inner_weight=a.inner_weight, extras=v3, strokes=not a.v3)
+        ds = SegStream(W, H, a.exclude_styles, a.bg_dir, inner_weight=a.inner_weight, extras=v3, strokes=not a.v3,
+                       assets=a.assets)
     elif a.level == "group":
         model = PairNet(n_out=len(PAIR_CLASSES) if v3 else 1)
-        ds = PairStream(W, H, a.exclude_styles, three_way=v3)
+        ds = PairStream(W, H, a.exclude_styles, three_way=v3, assets=a.assets)
     else:
         model = ClsNet()
-        ds = ObjStream(W, H, a.exclude_styles)
+        ds = ObjStream(W, H, a.exclude_styles, assets=a.assets)
     os.makedirs(a.out, exist_ok=True)
     ckpt = os.path.join(a.out, f"{a.name or a.level}.pt")
     state = None

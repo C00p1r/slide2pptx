@@ -88,3 +88,17 @@ python -m boxseg.predict runs/boxseg/seg.pt data/real/images --group runs/boxseg
 - Pictures and icons are not drawn yet; on real slides the U-Net may fire on photos.
 - Level 1 is class-agnostic: text vs shape vs picture still comes from YOLO or a small classifier
   on the crops.
+
+## v5 assets and their licences
+
+`tools/fetch_assets.py` builds the asset folder used by `--assets`:
+
+| asset | source | licence |
+|---|---|---|
+| filled / line icons | Phosphor Icons, Tabler Icons (npm) | MIT |
+| line icons | Lucide (npm `lucide-static`) | ISC |
+| colour emoji | Twemoji (npm `@twemoji/svg`) | graphics CC BY 4.0 (Twitter / X) |
+| photos | picsum.photos (Unsplash) | Unsplash licence |
+| textures | ambientCG | CC0 |
+
+unDraw was left out on purpose: its licence forbids use for training models.

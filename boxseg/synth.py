@@ -549,7 +549,7 @@ def _line_icon(rng, H, W, x, y, s, t):
     return a
 
 
-def _stroke_objects(rng, img, W, H, rects, bg_col):
+def _stroke_objects(rng, img, W, H, rects, bg_col, A=None):
     """Draw labelled arrows / connectors / line icons. Returns [(alpha, cls, kind)]."""
     out = []
     col = _rand_color(rng, bg_col, 120)                        # one arrow colour per slide, usually
@@ -572,6 +572,14 @@ def _stroke_objects(rng, img, W, H, rects, bg_col):
     for _ in range(int(rng.integers(0, 3)) if rng.random() < 0.4 else 0):
         s = rng.uniform(0.03, 0.09) * W
         x, y = rng.uniform(0, W - s), rng.uniform(0, H - s)
+        if A is not None and len(A["mono_line"]) and rng.random() < 0.7:     # a real line icon (v5)
+            ic = cv2.resize(A["mono_line"][int(rng.integers(len(A["mono_line"])))], (int(s), int(s)),
+                            interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+            a = np.zeros((H, W), np.float32)
+            x0, y0 = int(x), int(y)
+            a[y0:y0 + ic.shape[0], x0:x0 + ic.shape[1]] = ic[:H - y0, :W - x0]
+            out.append((a, "icon", "line_icon"))
+            continue
         out.append((_line_icon(rng, H, W, x, y, s, float(rng.uniform(1, 2.5))), "icon", "line_icon"))
     for a, _, _ in out:
         _over(img, col if rng.random() < 0.8 else _rand_color(rng, bg_col, 120), a)
@@ -630,13 +638,137 @@ def _illustration(rng, img, x, y, w, h, allowed, bg_col):
     return union
 
 
+# ------------------------------------------------------------------ real assets (v5)
+#
+# tools/fetch_assets.py downloads openly licensed icon packs, photos and CC0 textures into one
+# folder. When scene(assets=folder) is given, icons and pictures are pasted from it (with
+# their exact masks as labels) and textures appear as backgrounds and unlabelled patches
+# (tape, paper scraps), so the network sees real-looking things it must not box.
+
+@lru_cache(None)
+def load_assets(folder):
+    a = dict(mono_fill=np.zeros((0, 1, 1), np.uint8), mono_line=np.zeros((0, 1, 1), np.uint8),
+             color=np.zeros((0, 1, 1, 4), np.uint8), photos=[], textures=[])
+    if not folder:
+        return a
+    f = os.path.join(folder, "icons.npz")
+    if os.path.exists(f):
+        z = np.load(f)
+        a.update({k: z[k] for k in ("mono_fill", "mono_line", "color")})
+    for k in ("photos", "textures"):
+        a[k] = sorted(glob.glob(os.path.join(folder, k, "*.jpg")) + glob.glob(os.path.join(folder, k, "*.png")))
+    return a
+
+
+@lru_cache(4096)
+def _load_rgb(path):
+    im = Image.open(path).convert("RGB")
+    im.thumbnail((640, 640))
+    return np.asarray(im)
+
+
+def _fill_holes(m):
+    """Silhouette of an icon: its alpha plus the enclosed holes."""
+    m = m.astype(np.uint8)
+    ff = np.pad(m, 1)
+    mask = np.zeros((ff.shape[0] + 2, ff.shape[1] + 2), np.uint8)
+    cv2.floodFill(ff, mask, (0, 0), 1)
+    return (m | (1 - ff[1:-1, 1:-1])).astype(bool)
+
+
+def _paste_icon(rng, img, A, x, y, s, bg_col):
+    """Paste a real icon in an s x s square. Returns (visible mask, 'region' | 'line') or None."""
+    H, W = img.shape[:2]
+    s = int(round(s))
+    if s < 8:
+        return None
+    kinds = [k for k in ("mono_fill", "mono_line", "color") if len(A[k])]
+    if not kinds:
+        return None
+    k = str(rng.choice(kinds, p=np.array([{"mono_fill": 0.35, "mono_line": 0.4, "color": 0.25}[c] for c in kinds])
+                       / sum({"mono_fill": 0.35, "mono_line": 0.4, "color": 0.25}[c] for c in kinds)))
+    ic = A[k][int(rng.integers(len(A[k])))]
+    ic = cv2.resize(ic, (s, s), interpolation=cv2.INTER_AREA)
+    x0, y0 = int(round(x)), int(round(y))
+    x1, y1 = min(W, x0 + s), min(H, y0 + s)
+    if x0 < 0 or y0 < 0 or x1 - x0 < 6 or y1 - y0 < 6:
+        return None
+    ic = ic[:y1 - y0, :x1 - x0]
+    alpha = np.zeros((H, W), np.float32)
+    if k == "color":
+        alpha[y0:y1, x0:x1] = ic[..., 3] / 255
+        a = alpha[y0:y1, x0:x1, None]
+        img[y0:y1, x0:x1] = img[y0:y1, x0:x1] * (1 - a) + ic[..., :3].astype(np.float32) * a
+    else:
+        alpha[y0:y1, x0:x1] = ic / 255
+        _over(img, _rand_color(rng, bg_col, 150), alpha)
+    m = alpha > 0.3
+    if m.sum() < 12:
+        return None
+    if k == "mono_line":
+        return m, "line"
+    return _fill_holes(m), "region"
+
+
+def _paste_photo(rng, img, A, x0, y0, x1, y1):
+    if not A["photos"]:
+        return False
+    src = _load_rgb(str(rng.choice(A["photos"])))
+    h, w = y1 - y0, x1 - x0
+    sh, sw = src.shape[:2]
+    sc = max(h / sh, w / sw) * rng.uniform(1.0, 1.4)
+    r = cv2.resize(src, (max(w, int(sw * sc) + 1), max(h, int(sh * sc) + 1)), interpolation=cv2.INTER_AREA)
+    oy, ox = int(rng.integers(0, r.shape[0] - h + 1)), int(rng.integers(0, r.shape[1] - w + 1))
+    pic = r[oy:oy + h, ox:ox + w].astype(np.float32)
+    if rng.random() < 0.3:                      # stylised: posterise / tint, like generated art
+        pic = np.round(pic / 64) * 64 if rng.random() < 0.5 else pic * 0.6 + _rand_color(rng) * 0.4
+    img[y0:y1, x0:x1] = pic
+    return True
+
+
+def _texture(rng, A, w, h):
+    t = _load_rgb(str(rng.choice(A["textures"])))
+    th, tw = t.shape[:2]
+    sc = max(h / th, w / tw) * rng.uniform(1, 2)
+    t = cv2.resize(t, (max(w, int(tw * sc) + 1), max(h, int(th * sc) + 1)))
+    oy, ox = int(rng.integers(0, t.shape[0] - h + 1)), int(rng.integers(0, t.shape[1] - w + 1))
+    return t[oy:oy + h, ox:ox + w].astype(np.float32)
+
+
+def _texture_background(rng, A, W, H):
+    t = _texture(rng, A, W, H)
+    if rng.random() < 0.5:                      # washed out, like a paper slide
+        t = t * 0.35 + 255 * 0.65
+    return t, t.reshape(-1, 3).mean(0)
+
+
+def _texture_patches(rng, img, A, W, H):
+    """Unlabelled decoration: tape strips, paper scraps, stickers made of texture."""
+    for _ in range(int(rng.integers(1, 5))):
+        w, h = int(rng.uniform(0.04, 0.2) * W), int(rng.uniform(0.02, 0.08) * H)
+        if rng.random() < 0.5:
+            w, h = h, w
+        x, y = int(rng.uniform(0, W - w)), int(rng.uniform(0, H - h))
+        poly = _wobble(rng, _rotate(_rect(x, y, w, h), rng.uniform(-30, 30)), 1.0).astype(np.float32)
+        a = _fill_alpha((H, W), poly) * rng.uniform(0.6, 1.0)
+        tex = np.zeros_like(img)
+        x0, y0, x1, y1 = max(0, x - w), max(0, y - h), min(W, x + 2 * w), min(H, y + 2 * h)
+        tex[y0:y1, x0:x1] = _texture(rng, A, x1 - x0, y1 - y0)
+        img[:] = img * (1 - a[..., None]) + tex * a[..., None]
+
+
 # ------------------------------------------------------------------ scene
 
-def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True):
+def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True, assets=None):
     """extras=False reproduces the v1/v2 data (no tables, pictures, illustrations, icons).
-    strokes=False drops the v4 labelled arrows and line icons (the v3 data)."""
+    strokes=False drops the v4 labelled arrows and line icons (the v3 data).
+    assets: folder from tools/fetch_assets.py (v5): real icons, photos and textures."""
+    A = load_assets(assets) if extras else load_assets(None)
     allowed = [s for s in STYLES if s not in set(exclude)]
-    img, bg_col = _background(rng, W, H, bg_files)
+    if A["textures"] and rng.random() < 0.25:
+        img, bg_col = _texture_background(rng, A, W, H)
+    else:
+        img, bg_col = _background(rng, W, H, bg_files)
     top, areas = _layout(rng, W, H)
     text_items = []
     if top > H * 0.1:                                          # unboxed title
@@ -653,6 +785,7 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True)
         _distractors(rng, img, W, H, centers, connectors=not (extras and strokes))
 
     masks, boxes = [], []
+    asset_strokes = []                                         # (mask, group, obj) of pasted line icons
     n_obj = 0
 
     def add(solid, bb, g, kind, st, cls, obj):
@@ -673,7 +806,15 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True)
             zebra = rng.random() < 0.5
         for r_i, (x, y, w, h, kind) in enumerate(parts):
             if kind == "picture":
-                m = _paste_picture(rng, img, x, y, w, h)
+                m = None
+                if A["photos"] and rng.random() < 0.75:
+                    x0, y0 = int(max(0, x)), int(max(0, y))
+                    x1, y1 = int(min(W, x + w)), int(min(H, y + h))
+                    if x1 - x0 >= 4 and y1 - y0 >= 4 and _paste_photo(rng, img, A, x0, y0, x1, y1):
+                        m = np.zeros((H, W), bool)
+                        m[y0:y1, x0:x1] = True
+                else:
+                    m = _paste_picture(rng, img, x, y, w, h)
                 if m is not None and m.any():
                     add(m, mask_box(m), g, kind, ["photo"], "picture", n_obj)
                     n_obj += 1
@@ -683,6 +824,19 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True)
                 if m.any():
                     add(m, mask_box(m), g, kind, ["illustration"], "picture", n_obj)
                     n_obj += 1
+                continue
+            if kind == "icon" and len(A["mono_fill"]) + len(A["mono_line"]) + len(A["color"]) \
+                    and rng.random() < 0.7:                    # a real icon (v5)
+                r = _paste_icon(rng, img, A, x, y, w, bg_col)
+                if r is not None:
+                    m, how = r
+                    if how == "region":
+                        add(m, mask_box(m), g, "icon", ["asset"], "icon", n_obj)
+                    else:                                      # line icon: stroke target
+                        asset_strokes.append((m, g, n_obj))
+                    n_obj += 1
+                    if len(parts) == 1:
+                        text_items.append((x + w * 1.15, y, w * 3, w, _rand_color(rng, bg_col, 150), "text", g))
                 continue
             if kind == "icon":                                 # 2-4 parts, one object
                 # The instance target follows what is visible: a one-colour filled icon is one
@@ -743,12 +897,32 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True)
             if rng.random() < 0.7 and kind not in ("segment",):
                 text_items.append((x + 0.08 * w, y + 0.15 * h, 0.84 * w, 0.7 * h,
                                    _rand_color(rng, bg_col, 150), "text", g))
+    if A["mono_fill"].shape[0] + A["mono_line"].shape[0] + A["color"].shape[0] and rng.random() < 0.6:
+        for k in range(int(rng.integers(1, 5))):              # v5: loose icons, often as bullets with a label
+            sz = rng.uniform(0.03, 0.09) * W
+            x, y = rng.uniform(0, W - sz * 4), rng.uniform(top, max(top + 1, H - sz))
+            if any(x < a[0] + a[2] and a[0] < x + sz * 4 and y < a[1] + a[3] and a[1] < y + sz for a in areas):
+                continue
+            r = _paste_icon(rng, img, A, x, y, sz, bg_col)
+            if r is None:
+                continue
+            g = 1000 + k
+            if r[1] == "region":
+                add(r[0], mask_box(r[0]), g, "icon", ["asset"], "icon", n_obj)
+            else:
+                asset_strokes.append((r[0], g, n_obj))
+            n_obj += 1
+            if rng.random() < 0.7:
+                text_items.append((x + sz * 1.2, y, sz * rng.uniform(2, 4), sz, _rand_color(rng, bg_col, 150),
+                                   "text", g))
     for _ in range(int(rng.integers(0, 4))):                   # loose text outside boxes
         tw, th = rng.uniform(0.15, 0.4) * W, rng.uniform(0.05, 0.12) * H
         text_items.append((rng.uniform(0, W - tw), rng.uniform(0, H - th), tw, th, _rand_color(rng, bg_col, 150),
                            "text", -1))
 
-    stroke_objs = _stroke_objects(rng, img, W, H, areas, bg_col) if extras and strokes else []
+    stroke_objs = _stroke_objects(rng, img, W, H, areas, bg_col, A) if extras and strokes else []
+    if A["textures"] and rng.random() < 0.4:
+        _texture_patches(rng, img, A, W, H)
 
     tc, ta, text_mask, blocks = _text_layer(rng, W, H, text_items)
     img = img * (1 - ta[..., None]) + tc * ta[..., None]
@@ -757,7 +931,7 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True)
     for it, bb in zip(text_items, blocks):
         if bb is None:
             continue
-        g = it[6] if it[6] >= 0 else n_groups + len(texts)    # loose text is its own group
+        g = it[6] if it[6] >= 0 else n_groups + len(texts) + 2000   # loose text is its own group
         texts.append(dict(box=bb, group=int(g), obj=-1, cls=it[5]))
 
     inst = np.zeros((H, W), np.int32)                          # later boxes are on top
@@ -773,6 +947,13 @@ def scene(rng, W=512, H=288, exclude=(), bg_files=(), extras=True, strokes=True)
         n_obj += 1
     stroke = np.zeros((H, W), np.uint8)
     strokes = []
+    for m, g, o in asset_strokes:                              # pasted line icons inside widgets
+        m = m & (ta < 0.5)
+        bb = mask_box(m)
+        if bb is None:
+            continue
+        stroke[m] = 1
+        strokes.append(dict(box=bb, group=int(g), obj=o, cls="icon", kind="line_icon"))
     for a, cls, kind in stroke_objs:                           # visible part (text is drawn on top)
         m = (a > 0.3) & (ta < 0.5)
         bb = mask_box(m)
@@ -833,18 +1014,19 @@ if __name__ == "__main__":
     ap.add_argument("--out", default="docs/img/boxseg_samples.png")
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--assets", default=None, help="folder from tools/fetch_assets.py (v5)")
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
     t0 = time.time()
     tiles = []
     for _ in range(a.n):
-        s = scene(rng)
+        s = scene(rng, assets=a.assets)
         vis = s["image"].copy()
         vis[s["edge"] > 0] = (255, 0, 0)
         vis[(s["text"] > 0) & (s["edge"] == 0)] = vis[(s["text"] > 0) & (s["edge"] == 0)] // 2 + (0, 0, 120)
         cls_col = {"shape": (0, 160, 0), "picture": (255, 140, 0), "icon": (160, 0, 200),
                    "text": (0, 90, 255), "title": (220, 0, 0)}
-        for b in s["boxes"] + s["texts"]:
+        for b in s["boxes"] + s["texts"] + s["strokes"]:
             x0, y0, x1, y1 = map(int, b["box"])
             cv2.rectangle(vis, (x0, y0), (x1 - 1, y1 - 1), cls_col[b["cls"]], 1)
         tiles.append(np.concatenate([s["image"], vis], 1))

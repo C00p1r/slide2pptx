@@ -21,15 +21,17 @@ def to_tensor(img):
 class SegStream(IterableDataset):
     """(image, inside, edge, edge_weight) for Level 1. edge_weight boosts box/box boundaries."""
 
-    def __init__(self, W=512, H=288, exclude=(), bg_dir=None, seed=0, inner_weight=5.0, extras=True, strokes=True):
+    def __init__(self, W=512, H=288, exclude=(), bg_dir=None, seed=0, inner_weight=5.0, extras=True, strokes=True,
+                 assets=None):
         self.W, self.H, self.exclude, self.seed = W, H, tuple(exclude), seed
-        self.inner_weight, self.extras, self.strokes = inner_weight, extras, strokes
+        self.inner_weight, self.extras, self.strokes, self.assets = inner_weight, extras, strokes, assets
         self.bg = sorted(glob.glob(f"{bg_dir}/*.png") + glob.glob(f"{bg_dir}/*.jpg")) if bg_dir else []
 
     def __iter__(self):
         rng = _rng(self.seed)
         while True:
-            s = scene(rng, self.W, self.H, self.exclude, self.bg, extras=self.extras, strokes=self.strokes)
+            s = scene(rng, self.W, self.H, self.exclude, self.bg, extras=self.extras, strokes=self.strokes,
+                      assets=self.assets)
             e = torch.from_numpy(s["edge"])
             yield (to_tensor(s["image"]), torch.from_numpy(s["inside"]).float(),
                    (e > 0).float(), 1 + self.inner_weight * (e == 2).float(),
@@ -100,14 +102,14 @@ class PairStream(IterableDataset):
     Otherwise (v2): label 1.0 = same group.
     """
 
-    def __init__(self, W=512, H=288, exclude=(), seed=1, per_scene=16, three_way=True):
+    def __init__(self, W=512, H=288, exclude=(), seed=1, per_scene=16, three_way=True, assets=None):
         self.W, self.H, self.exclude, self.seed, self.k = W, H, tuple(exclude), seed, per_scene
-        self.three_way = three_way
+        self.three_way, self.assets = three_way, assets
 
     def __iter__(self):
         rng = _rng(self.seed)
         while True:
-            s = scene(rng, self.W, self.H, self.exclude, extras=self.three_way)
+            s = scene(rng, self.W, self.H, self.exclude, extras=self.three_way, assets=self.assets)
             bx = s["boxes"] + (s["texts"] + s["strokes"] if self.three_way else [])
             pairs = candidate_pairs([b["box"] for b in bx], self.W, self.H)
             if not pairs:
@@ -172,13 +174,14 @@ def objects(s):
 class ObjStream(IterableDataset):
     """(crop, geo, class) for the object classifier, from ground-truth objects with jitter."""
 
-    def __init__(self, W=512, H=288, exclude=(), seed=2, per_scene=12):
+    def __init__(self, W=512, H=288, exclude=(), seed=2, per_scene=12, assets=None):
         self.W, self.H, self.exclude, self.seed, self.k = W, H, tuple(exclude), seed, per_scene
+        self.assets = assets
 
     def __iter__(self):
         rng = _rng(self.seed)
         while True:
-            s = scene(rng, self.W, self.H, self.exclude)
+            s = scene(rng, self.W, self.H, self.exclude, assets=self.assets)
             obs = objects(s)
             by = {}
             for o in obs:

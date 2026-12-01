@@ -12,3 +12,4 @@ pyyaml
 opencv-python-headless
 torch
 # step 3+ will add: paddleocr
+cairosvg          # tools/fetch_assets.py (v5 icon packs)
