@@ -12,10 +12,10 @@ green: shape, orange: picture, purple: icon.*
 ## Status
 - [x] Synthetic slide generator (`slidegen/`)
 - [x] Element detector (YOLO): training, evaluation, real-slide labelling tools (`detector/`)
-- [ ] OCR + font-attribute CNN
-- [ ] Text removal (inpainting)
-- [ ] PPTX rebuilder + evaluation
-- [ ] Gradio demo
+- [x] OCR (PP-OCRv5) + font size / colour / bold estimation (`rebuild/text.py`; a learned font CNN is optional)
+- [x] Text removal (OpenCV inpainting of the text pixels)
+- [x] PPTX rebuilder + render check (`rebuild/`)
+- [x] Gradio demo (`demo/app.py`)
 
 ## Quick start
 
@@ -53,6 +53,41 @@ several runs into one table (e.g. training-set or augmentation comparisons).
 accuracy. Plan: [`docs/experiments.md`](docs/experiments.md); `detector/mix.py` builds
 the training sets, `detector/sweep.py` makes the table and plot.
 `data.yaml` is rewritten to wherever the dataset currently is, so moving it is fine.
+
+## Image → editable .pptx (`rebuild/`)
+```bash
+pip install rapidocr onnxruntime opencv-python-headless gradio
+python -m rebuild.run data/real/images --weights runs/ratio/r0.50/weights/last.pt --out results/rebuilt.pptx
+python -m rebuild.run deck.pptx        --weights runs/ratio/r0.50/weights/last.pt --out deck_editable.pptx
+python -m rebuild.run data/real/images --dets results/pred_two_stage --out results/rebuilt.pptx   # any model's JSON
+python -m demo.app --weights runs/ratio/r0.50/weights/last.pt        # web page: upload, download .pptx
+```
+The input can be an image, a folder of images, or a NotebookLM `.pptx` export. The
+rebuilder only needs `dict(cls, conf, bbox=[x, y, w, h])` per box, so YOLO, the two-stage
+model or hand labels all plug in (`--weights` for a .pt, `--dets` for `detector.predict`-style
+JSON). What each slide becomes, bottom to top:
+
+1. **Background**: the slide with the rebuilt text painted out (OpenCV inpainting of the
+   text pixels only, not whole boxes), set as the slide background so it can't be dragged.
+2. **Shapes**: flat-colour boxes become native PowerPoint rectangles / rounded rectangles;
+   textured, gradient or non-rectangular shapes stay in the background picture.
+3. **Pictures and icons**: cropped from the text-free image, movable.
+4. **Text boxes**: PP-OCRv5 text (Traditional + Simplified Chinese + English), grouped into
+   paragraphs; font size, colour, bold, alignment and line spacing measured from the
+   pixels. Text that no detector box covers is kept too (detector recall is the weak
+   point on real slides), except inside pictures; tilted text stays in the image;
+   vertical Chinese text is rebuilt top to bottom.
+
+`python -m rebuild.check out.pptx SRC` renders the .pptx with LibreOffice and scores it
+against the input (SSIM): real NotebookLM slides 0.77, synthetic 0.89; font size within
+±10 % on 93-97 % of lines. See [`results/rebuild_check.md`](results/rebuild_check.md).
+
+![Rebuild example](docs/img/rebuild_example.jpg)
+*Left: NotebookLM slide. Right: the rebuilt .pptx rendered by LibreOffice (substitute
+fonts); every line of text is an editable text box.*
+
+OCR models download on first use. Offline, set `SLIDE2PPTX_OCR_DIR` (or `--ocr-dir`) to a
+folder with PP-OCRv5 `det.onnx`, `rec.onnx` and `dict.txt`.
 
 ## Real test slides (NotebookLM)
 Put the NotebookLM `.pptx` exports in a folder, then:

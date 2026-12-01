@@ -5,6 +5,47 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-01 — End to end: slide image → editable .pptx
+
+**Done**
+- **`rebuild/`**, the back end. Takes any detector's boxes (`--weights` for a YOLO .pt,
+  `--dets` for JSON in the `detector.predict` format, e.g. the two-stage model) and
+  writes an editable .pptx: inpainted background, native flat shapes, cropped pictures
+  and icons, and real text boxes with size, colour, bold, alignment and line spacing.
+  Input can be images or a NotebookLM .pptx export directly.
+- **`demo/app.py`**: Gradio page, upload slides, download the .pptx, see the boxes.
+- **`rebuild/check.py`**: renders the result with LibreOffice and scores SSIM against the
+  input. With the YOLO R=0.5 model on 10 real slides (one per deck): mean SSIM 0.77;
+  synthetic slides with true boxes: 0.89 (`results/rebuild_check.md`).
+- Font size and bold estimators checked against the generator's known values on 40
+  synthetic slides: size within ±10 % on 93 % (Latin) / 97 % (Chinese) of lines; bold
+  94 % / 82 %.
+
+**Issues & fixes**
+- *OCR turned Traditional Chinese into Simplified* ("例题示二", "读什就塞什麾入") with
+  the RapidOCR default (PP-OCRv4). **Fix:** PP-OCRv5, which reads Traditional,
+  Simplified and English in one model; the same line now reads "讀什麼就塞什麼入".
+- *Detector boxes are loose, doubled, or missing on real slides.* **Fix:** boxes only
+  decide the class and which text belongs to a picture; text-box geometry comes from
+  the OCR lines, and lines no box covers are kept as text.
+- *Huge wrong font sizes.* Measuring ink height picked up frame lines, the next line's
+  ascenders and i-dots. **Fix:** drop blobs that touch the crop edge or sit wholly
+  outside the line's main band (they are still painted out), clamp to the OCR box
+  height, and cap multi-line blocks by their line pitch.
+- *Tilted text (stamps, collages) and vertical Chinese titles came out as giant
+  horizontal text.* **Fix:** tilted lines (> 3°) stay in the image; vertical lines are
+  rebuilt one character per line.
+- *Native shapes looked wrong on real slides* (chevrons turned into rectangles, a slice of
+  a gradient bar became a flat red box). **Fix:** only boxes that are one flat colour,
+  fully filled, and end where the object ends become native shapes; the rest stay in
+  the background picture. On real NotebookLM slides that means almost none.
+
+**Next**
+- Plug in the newest detector weights (YOLO or two-stage) and rerun `rebuild.check`.
+- Optional: font-attribute CNN to replace the hand-tuned bold rule for Chinese.
+
+---
+
 ## 2026-11-26 (night) — Labelling rules settled, few-shot experiment started
 
 **Done**
