@@ -33,6 +33,44 @@ def cjk_punct(text):
     return "".join(out)
 
 
+KEEP = set("台凶秘")   # variants that are normal in Taiwan text; s2tw would rewrite them
+
+
+def _simplified_only(ch):
+    """True for a Han character that Big5 (Traditional) cannot encode, e.g. 题 / 说."""
+    if not ("\u4e00" <= ch <= "\u9fff"):
+        return False
+    try:
+        ch.encode("big5")
+        return False
+    except UnicodeEncodeError:
+        return True
+
+
+def to_traditional(texts):
+    """PP-OCRv5 reads both scripts with one model and now and then emits a Simplified
+    character on a Traditional slide (例题示范). If the slide is mostly Traditional,
+    lines holding Simplified-only characters are converted with OpenCC (s2tw).
+    Needs the optional `opencc-python-reimplemented`; without it texts pass through."""
+    try:
+        from opencc import OpenCC
+    except ImportError:
+        return texts
+    s2t, t2s = OpenCC("s2tw"), OpenCC("t2s")
+    joined = "".join(texts)
+    trad = sum(1 for ch in joined if t2s.convert(ch) != ch)   # clearly Traditional glyphs
+    simp = sum(1 for ch in joined if _simplified_only(ch))
+    if simp == 0 or trad <= simp:      # nothing to fix, or the slide itself is Simplified
+        return texts
+    out = []
+    for t in texts:
+        if any(_simplified_only(ch) for ch in t):
+            c = s2t.convert(t)
+            t = "".join(a if a in KEEP else b for a, b in zip(t, c)) if len(c) == len(t) else c
+        out.append(t)
+    return out
+
+
 class Ocr:
     def __init__(self, model_dir=None, min_score=0.5):
         from rapidocr import ModelType, OCRVersion, RapidOCR
@@ -67,4 +105,6 @@ class Ocr:
             (tlx, tly), (trx, try_) = poly[0], poly[1]
             angle = float(np.degrees(np.arctan2(try_ - tly, trx - tlx)))
             out.append(Line([float(x0), float(y0), float(x1 - x0), float(y1 - y0)], txt, float(s), angle))
+        for ln, t in zip(out, to_traditional([ln.text for ln in out])):
+            ln.text = t
         return out
