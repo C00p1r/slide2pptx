@@ -1,43 +1,57 @@
-# Rebuild check (2026-12-01)
+# Rebuild check
 
 Each slide image → `rebuild.run` → .pptx → rendered back with LibreOffice → SSIM against
 the input (grey, 1 = identical). Made with `python -m rebuild.check`.
 
-Caveat: rendered on Linux, where Microsoft JhengHei / Arial are replaced by WenQuanYi Zen Hei /
-Liberation Sans. Those fonts are wider, so text lines run longer than in PowerPoint on
-Windows; these numbers are a lower bound.
+- **v1** (2026-12-01): one default font (Arial / Microsoft JhengHei), size from ink height,
+  pictures and icons cut as rectangles.
+- **v2** (2026-12-02): font family and weight matched per text block (`rebuild/fonts.py`),
+  each line's width fitted with character spacing and its baseline placed, pictures and
+  icons cut out along their outline (transparent PNG) with only that outline painted
+  out of the background.
+
+Rendered on Linux with stand-in fonts (Noto Sans/Serif CJK TC, Liberation, Carlito, Comic
+Neue; see `rebuild/fonts.py`), so these numbers are a lower bound for PowerPoint on Windows.
 
 ## Real NotebookLM slides (10, one per deck), YOLO R=0.5 boxes
 
-| slide | SSIM |
-|---|---|
-| CFG_文法轉換與_CYK_演算法_03 | 0.801 |
-| Camera_Models_and_Geometry_08 | 0.780 |
-| Context-Free_Grammars_and_Parsing_Essentials_13 | 0.651 |
-| NPDA_Complete_Guide_09 | 0.721 |
-| OS_期末考總複習指南_01 | 0.657 |
-| Taiwan_Travelogue_Deconstructed_08 | 0.890 |
-| 律動與反叛_09 | 0.755 |
-| 深度學習網絡設計大補帖_02 | 0.849 |
-| 計算機視覺與深度學習考前衝刺筆記_01 | 0.802 |
-| 賽博龐克心理學解構_06 | 0.791 |
-| **mean** | **0.770** |
+| slide | v1 | v2 |
+|---|---|---|
+| CFG_文法轉換與_CYK_演算法_03 | 0.801 | 0.815 |
+| Camera_Models_and_Geometry_08 | 0.780 | 0.792 |
+| Context-Free_Grammars_and_Parsing_Essentials_13 | 0.651 | 0.662 |
+| NPDA_Complete_Guide_09 | 0.721 | 0.743 |
+| OS_期末考總複習指南_01 | 0.657 | 0.663 |
+| Taiwan_Travelogue_Deconstructed_08 | 0.890 | 0.941 |
+| 律動與反叛_09 | 0.755 | 0.769 |
+| 深度學習網絡設計大補帖_02 | 0.849 | 0.873 |
+| 計算機視覺與深度學習考前衝刺筆記_01 | 0.802 | 0.827 |
+| 賽博龐克心理學解構_06 | 0.791 | 0.831 |
+| **mean** | **0.770** | **0.792** |
 
 ## Synthetic slides (6), ground-truth boxes
 
-| slide | SSIM |
-|---|---|
-| 000000 | 0.963 |
-| 000001 | 0.908 |
-| 000002 | 0.914 |
-| 000003 | 0.914 |
-| 000004 | 0.758 |
-| 000005 | 0.880 |
-| **mean** | **0.890** |
+| slide | v1 | v2 |
+|---|---|---|
+| 000000 | 0.963 | 0.978 |
+| 000001 | 0.908 | 0.942 |
+| 000002 | 0.914 | 0.925 |
+| 000003 | 0.914 | 0.951 |
+| 000004 | 0.758 | 0.835 |
+| 000005 | 0.880 | 0.925 |
+| **mean** | **0.889** | **0.926** |
 
-## Font size and bold vs the generator's known values (40 synthetic slides, 627 OCR lines)
+## Font size, family and weight vs the generator's known values
 
-| | lines | size estimate / true (median) | within ±10 % | bold accuracy |
+Font size (40 synthetic slides, 627 OCR lines): estimate / true median 1.03 (Latin), 1.01
+(Chinese); within ±10 % on 93 % / 97 % of lines.
+
+Font family and weight (40 more synthetic slides with Noto CJK fonts installed, 236 text
+blocks). "Exact" counts blocks whose true font has a stand-in in the font set
+(Liberation Sans → Arial, Carlito → Calibri, Liberation Serif → Times New Roman,
+Noto Sans CJK TC → Microsoft JhengHei, Noto Serif CJK TC → PMingLiU):
+
+| | blocks | sans vs serif | exact family | bold |
 |---|---|---|---|---|
-| Latin | 536 | 1.03 | 93 % | 94 % |
-| Chinese | 91 | 1.01 | 97 % | 82 % |
+| Latin | 167 | 93 % | 100 % (30) | 97 % |
+| Chinese | 69 | 91 % | 84 % (37) | 100 % |

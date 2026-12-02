@@ -21,6 +21,7 @@ from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Pt
 
+from . import fonts
 from .text import CJK, alignment, build_blocks
 
 SLIDE_W = 12192000   # 13.333 in, 16:9
@@ -28,6 +29,9 @@ FONTS = {"latin": "Arial", "cjk": "Microsoft JhengHei"}
 # Where the first line's ink top sits below the text-box top, in em. Measured by
 # rendering (rebuild/check.py) so the rebuilt text lands on the original text.
 TOP_OFFSET = {"latin": 0.22, "cjk": 0.18}
+# With exact line spacing the first baseline sits one line pitch minus this many em below
+# the box top (measured: 0.98 em at 1.2 em spacing, 1.40 em at 1.6 em, for all fonts in fonts.py)
+BASELINE_GAP = 0.217
 
 
 def _png(arr, fmt="PNG", **kw):
@@ -108,6 +112,69 @@ def flat_shape(img, box, skip_mask, min_share=0.75):
                 rounded=bool(rounded))
 
 
+def cutout(img, box, keep_rect=0.92):
+    """Separate a picture / icon from what is around it inside its box.
+
+    -> (fg, rect): fg is a bool mask over the whole image (the element's own pixels), rect is
+    the tight [x, y, w, h] around it. A flat background around the box is removed by colour
+    distance; a textured one with GrabCut. Elements that fill their box (photos, framed
+    pictures) keep the whole rectangle.
+    """
+    H, W = img.shape[:2]
+    x, y, w, h = [int(round(v)) for v in box]
+    x, y = max(0, x), max(0, y)
+    w, h = min(W - x, w), min(H - y, h)
+    full = np.zeros((H, W), bool)
+    full[y:y + h, x:x + w] = True
+    if w < 6 or h < 6:
+        return full, [x, y, w, h]
+    m = max(4, int(0.12 * max(w, h)))
+    X0, Y0, X1, Y1 = max(0, x - m), max(0, y - m), min(W, x + w + m), min(H, y + h + m)
+    crop = img[Y0:Y1, X0:X1]
+    inbox = np.zeros(crop.shape[:2], bool)
+    inbox[y - Y0:y - Y0 + h, x - X0:x - X0 + w] = True
+    ring = crop[~inbox].reshape(-1, 3).astype(np.float32)
+    bg = np.median(ring, 0)
+    ring_d = np.linalg.norm(ring - bg, axis=1)
+    if np.percentile(ring_d, 90) < 25:      # flat surroundings: colour distance is enough
+        d = np.linalg.norm(crop.astype(np.float32) - bg, axis=2)
+        fg = (d > max(30.0, 2 * np.percentile(ring_d, 95))) & inbox
+    else:
+        gc = np.full(crop.shape[:2], cv2.GC_BGD, np.uint8)
+        gc[inbox] = cv2.GC_PR_FGD
+        bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+        try:
+            cv2.grabCut(np.ascontiguousarray(crop[:, :, ::-1]), gc, None, bgd, fgd, 4, cv2.GC_INIT_WITH_MASK)
+        except cv2.error:
+            return full, [x, y, w, h]
+        fg = ((gc == cv2.GC_FGD) | (gc == cv2.GC_PR_FGD)) & inbox
+    # tidy: close small gaps, fill enclosed holes (white inside a white-bordered icon), drop specks
+    k = max(3, int(0.02 * max(w, h)) | 1)
+    fg = cv2.morphologyEx(fg.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    if n > 1:
+        big = st[1:, cv2.CC_STAT_AREA].max()
+        fg = np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 0.02 * big]).astype(np.uint8)
+    flood = fg.copy()
+    cv2.floodFill(flood, np.zeros((flood.shape[0] + 2, flood.shape[1] + 2), np.uint8), (0, 0), 1)
+    fg = (fg | (1 - flood)).astype(bool) & inbox
+    share = fg.sum() / float(w * h)
+    if share > keep_rect or share < 0.03:
+        return full, [x, y, w, h]
+    out = np.zeros((H, W), bool)
+    out[Y0:Y1, X0:X1] = fg
+    ys, xs = np.nonzero(out)
+    return out, [int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)]
+
+
+def _rgba(img, fg, rect):
+    x, y, w, h = rect
+    a = fg[y:y + h, x:x + w].astype(np.uint8) * 255
+    if not a.all():
+        a = cv2.GaussianBlur(a, (3, 3), 0)     # soft 1 px edge
+    return np.dstack([img[y:y + h, x:x + w], a])
+
+
 def _set_font(run, name, ea_name):
     run.font.name = name
     rPr = run._r.get_or_add_rPr()
@@ -134,9 +201,11 @@ def _set_background(slide, arr):
 
 
 class Rebuilder:
-    def __init__(self, ocr, native_shapes=True, keep_orphan_text=True, fonts=None):
+    def __init__(self, ocr, native_shapes=True, keep_orphan_text=True, default_fonts=None, match_fonts=True):
         self.ocr, self.native_shapes, self.keep_orphans = ocr, native_shapes, keep_orphan_text
-        self.fonts = dict(FONTS, **(fonts or {}))
+        self.fonts = dict(FONTS, **(default_fonts or {}))
+        self.match_fonts = match_fonts
+        self.fonts_used = {}
 
     def new_presentation(self, w_px, h_px):
         prs = Presentation()
@@ -177,9 +246,14 @@ class Rebuilder:
                     if st:
                         shapes.append((d, st))
 
+        # pictures and icons: only the element's own pixels, not the background in its box
+        cuts = [(d,) + cutout(clean, d["bbox"], keep_rect=0.97 if d["cls"] == "icon" else 0.85) for d in pics]
+
         # background: paint out everything that becomes its own object
         hole = np.zeros((H, W), bool)
-        for d in pics + [d for d, _ in shapes]:
+        for d, fg, _ in cuts:
+            hole |= cv2.dilate(fg.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        for d, _ in shapes:
             x, y, w, h = [int(round(v)) for v in d["bbox"]]
             hole[max(0, y):y + h, max(0, x):x + w] = True
         bg = _inpaint(clean, hole, big=True)
@@ -203,43 +277,71 @@ class Rebuilder:
             sp.shadow.inherit = False
             sp.name = "shape"
 
-        for d in sorted(pics, key=lambda d: (d["cls"] == "icon", -d["bbox"][2] * d["bbox"][3])):
-            x, y, w, h = [int(round(v)) for v in d["bbox"]]
-            x, y = max(0, x), max(0, y)
-            w, h = min(W - x, w), min(H - y, h)
+        for d, fg, (x, y, w, h) in sorted(cuts, key=lambda c: (c[0]["cls"] == "icon", -c[2][2] * c[2][3])):
             if w < 4 or h < 4:
                 continue
-            p = slide.shapes.add_picture(_png(clean[y:y + h, x:x + w]), E(x), E(y), E(w), E(h))
+            p = slide.shapes.add_picture(_png(_rgba(clean, fg, [x, y, w, h])), E(x), E(y), E(w), E(h))
             p.name = d["cls"]
 
-        for b in sorted(blocks, key=lambda b: (b.box[1], b.box[0])):
-            self._add_text(slide, b, E, pt_per_px)
+        blocks = sorted(blocks, key=lambda b: (b.box[1], b.box[0]))
+        picks = fonts.pick_consistent([self._font_scores(b) for b in blocks],
+                                      [sum(len(s.text) for s in b.lines) for b in blocks])
+        for b, pick in zip(blocks, picks):
+            self._add_text(slide, b, E, pt_per_px, pick)
 
-        return dict(lines=len(lines), text_boxes=len(blocks), pictures=sum(d["cls"] == "picture" for d in pics),
+        n_cut = sum(not fg[y:y + h, x:x + w].all() for _, fg, (x, y, w, h) in cuts)
+        return dict(lines=len(lines), text_boxes=len(blocks), cutouts=n_cut, pictures=sum(d["cls"] == "picture" for d in pics),
                     icons=sum(d["cls"] == "icon" for d in pics), shapes=len(shapes), clean=clean, background=bg)
 
-    def _add_text(self, slide, b, E, pt_per_px):
+    def _font_scores(self, b):
+        cjk = any(CJK.search(s.text) for s in b.lines)
+        samples = [(s.text, s.ink_mask) for s in sorted(b.lines, key=lambda s: -len(s.text))[:4]
+                   if len(s.text.strip()) >= 2 and not s.vertical and s.ink_mask is not None and s.ink_mask.any()]
+        if not samples or not self.match_fonts or np.median([m.shape[0] for _, m in samples]) < 14:
+            return None    # tiny text: too few pixels to tell fonts apart, use the slide's main family
+        return fonts.scores(samples, "cjk" if cjk else "latin")
+
+    def _pick_font(self, b, cjk, picked=None):
+        """Font family + weight: matched against the font set (picked), else a default."""
+        if isinstance(picked, dict):     # no own match: the slide's main family, weight from strokes
+            c = picked.get("cjk" if cjk else "latin")
+            stroke = float(np.median([s.stroke for s in b.lines]))
+            bold = stroke > (0.095 if b.cls == "title" else 0.105 if cjk else 0.125)
+            if c is not None:
+                return c, bold
+        elif picked:
+            return picked
+        stroke = float(np.median([s.stroke for s in b.lines]))
+        bold = stroke > (0.095 if b.cls == "title" else 0.105 if cjk else 0.125)
+        name = self.fonts["cjk" if cjk else "latin"]
+        return next((c for c in fonts.CANDIDATES if c.name == name), None), bold
+
+    def _add_text(self, slide, b, E, pt_per_px, pick=None):
         cjk = any(CJK.search(s.text) for s in b.lines)
         script = "cjk" if cjk else "latin"
         size_px = float(np.median([s.size_px for s in b.lines]))
-        size_pt = max(6.0, round(size_px * pt_per_px * 2) / 2)
         if len(b.lines) > 1:
-            tops = [s.ink[1] + s.ink[3] for s in b.lines]   # baselines-ish: bottoms of ink
-            pitch = float(np.median(np.diff(tops)))
+            bottoms = [s.ink[1] + s.ink[3] for s in b.lines]
+            pitch = float(np.median(np.diff(bottoms)))
             size_px = min(size_px, pitch / 1.1)   # lines must not overlap
-            size_pt = max(6.0, round(size_px * pt_per_px * 2) / 2)
         else:
             pitch = 1.2 * size_px
-        stroke = float(np.median([s.stroke for s in b.lines]))
-        # stroke / em thresholds from synthetic slides with known bold (regular ~0.09, bold ~0.15)
-        bold = stroke > (0.095 if b.cls == "title" else 0.105 if cjk else 0.125)
-        align = alignment(b)
-        x, y, w, h = b.box
+        size_pt = max(6.0, round(size_px * pt_per_px * 2) / 2)
+        size_px = size_pt / pt_per_px
+        cand, bold = self._pick_font(b, cjk, pick)
+        name = cand.name if cand else self.fonts[script]
+        self.fonts_used[name + (" Bold" if bold else "")] = self.fonts_used.get(name + (" Bold" if bold else ""), 0) + 1
         first = b.lines[0]
         if first.vertical:
-            return self._add_vertical(slide, b, E, pt_per_px, bold)
-        top = first.ink[1] - TOP_OFFSET[script] * size_px - max(0.0, pitch - 1.2 * size_px) / 2
-        pad = 0.06 * w + 0.5 * size_px     # rendering fonts differ: leave room so nothing wraps
+            return self._add_vertical(slide, b, E, pt_per_px, bold, name if cjk else self.fonts["cjk"])
+        align = alignment(b)
+        x, y, w, h = b.box
+        if cand:   # put the first baseline where it is on the slide
+            baseline = first.ink[1] + fonts.ink_above_baseline(first.text, cand, bold, size_px)
+            top = baseline - (pitch - BASELINE_GAP * size_px)
+        else:
+            top = first.ink[1] - TOP_OFFSET[script] * size_px - max(0.0, pitch - 1.2 * size_px) / 2
+        pad = 0.3 * size_px                # a little room so nothing wraps
         left = {"left": x, "center": x - pad / 2, "right": x - pad}[align]
         tb = slide.shapes.add_textbox(E(left), E(top), E(w + pad), E(y + h - top + 0.3 * size_px))
         tf = tb.text_frame
@@ -256,10 +358,19 @@ class Rebuilder:
             run.font.size = Pt(size_pt)
             run.font.bold = bold
             run.font.color.rgb = RGBColor(*s.color)
-            _set_font(run, self.fonts["cjk" if cjk else "latin"], self.fonts["cjk"])
+            _set_font(run, name, name if cjk else self.fonts["cjk"])
+            # fit the width: character spacing makes the line as long as on the slide
+            if cand and len(s.text) > 1:
+                rw = fonts.ink_width(s.text, cand, bold, size_px)
+                if rw:
+                    per_gap = (s.ink[2] - rw) / (len(s.text) - 1)
+                    per_gap = float(np.clip(per_gap, -0.06 * size_px, 0.25 * size_px))   # squeezing looks worse than a short line
+                    spc = int(round(per_gap * pt_per_px * 100))
+                    if abs(spc) >= 10:
+                        run._r.get_or_add_rPr().set("spc", str(spc))
         tb.name = b.cls
 
-    def _add_vertical(self, slide, b, E, pt_per_px, bold):
+    def _add_vertical(self, slide, b, E, pt_per_px, bold, name):
         """Top-to-bottom CJK: one character per centred line (renders the same everywhere)."""
         s = b.lines[0]
         x, y, w, h = s.ink
@@ -281,5 +392,5 @@ class Rebuilder:
             run.font.size = Pt(size_pt)
             run.font.bold = bold
             run.font.color.rgb = RGBColor(*s.color)
-            _set_font(run, self.fonts["cjk"], self.fonts["cjk"])
+            _set_font(run, name, name)
         tb.name = b.cls

@@ -63,12 +63,14 @@ def convert(images, detector, rebuilder, out, debug=None, log=print):
             vis.save(os.path.join(debug, f"{name}_det.jpg"), quality=90)
             Image.fromarray(info["background"]).save(os.path.join(debug, f"{name}_bg.jpg"), quality=90)
         log(f"{name}: {len(dets)} boxes -> {info['text_boxes']} text boxes ({info['lines']} OCR lines), "
-            f"{info['pictures']} pictures, {info['icons']} icons, {info['shapes']} native shapes  "
+            f"{info['pictures']} pictures + {info['icons']} icons ({info['cutouts']} cut out), {info['shapes']} native shapes  "
             f"[{time.time() - t:.1f}s]")
     if prs is None:
         raise SystemExit("no images found")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     prs.save(out)
+    if rebuilder.fonts_used:
+        log("fonts: " + ", ".join(f"{k} x{v}" for k, v in sorted(rebuilder.fonts_used.items(), key=lambda t: -t[1])))
     return out
 
 
