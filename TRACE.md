@@ -5,6 +5,37 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-02 — Rebuilder v2: font recognition, width fitting, icon cut-outs
+
+Cooper's review of the first .pptx: (1) every text used the same font, (2) some text did
+not fit its original box, (3) icons were cut as rectangles, taking background with them.
+
+**Done**
+- **Font recognition** (`rebuild/fonts.py`). Candidates are fonts PowerPoint on Windows
+  has (Microsoft JhengHei, PMingLiU, DFKai-SB, Arial, Calibri, Segoe UI, Times New Roman,
+  Georgia, Comic Sans MS, Consolas), regular and bold. Each block's longest lines are
+  rendered in every candidate, scaled to the measured ink box and scored on mask overlap,
+  width/height ratio and ink density. On Windows the real font files are used, on Linux
+  metric-compatible stand-ins. On 40 synthetic slides with known fonts: family exact
+  100 % (Latin) / 84 % (Chinese), sans vs serif 93 % / 91 %, bold 97 % / 100 %.
+- **Width fitting and placement.** With the font known, each line is measured in that
+  font; character spacing makes it as long as on the slide, and the first baseline is
+  placed where the slide's is.
+- **Icon / picture cut-outs.** The element is separated from its box (colour distance
+  when the surroundings are flat, GrabCut when textured), saved as a transparent PNG, and
+  only its own pixels are painted out of the background.
+- Result: SSIM on the 10 real slides 0.770 → 0.792, on synthetic slides 0.889 → 0.926
+  (`results/rebuild_check.md`).
+
+**Issues & fixes**
+- *Noisy matches on real slides* (Consolas, DFKai-SB on plain sans titles). **Fix:** a
+  small prior against rare styles, one main family per slide that a block must beat
+  clearly to differ, and no matching on tiny text (< 14 px).
+- *Squeezed lines* when OCR dropped a space or punctuation. **Fix:** spacing may shrink
+  at most 0.06 em per character.
+
+---
+
 ## 2026-12-01 — End to end: slide image → editable .pptx
 
 **Done**

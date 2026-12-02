@@ -67,20 +67,31 @@ rebuilder only needs `dict(cls, conf, bbox=[x, y, w, h])` per box, so YOLO, the 
 model or hand labels all plug in (`--weights` for a .pt, `--dets` for `detector.predict`-style
 JSON). What each slide becomes, bottom to top:
 
-1. **Background**: the slide with the rebuilt text painted out (OpenCV inpainting of the
-   text pixels only, not whole boxes), set as the slide background so it can't be dragged.
+1. **Background**: the slide with the rebuilt text and the moved pictures / icons painted
+   out (OpenCV inpainting of only those pixels, not whole boxes), set as the slide
+   background so it can't be dragged.
 2. **Shapes**: flat-colour boxes become native PowerPoint rectangles / rounded rectangles;
    textured, gradient or non-rectangular shapes stay in the background picture.
-3. **Pictures and icons**: cropped from the text-free image, movable.
+3. **Pictures and icons**: cut out along their outline as transparent PNGs (colour distance
+   on flat backgrounds, GrabCut on textured ones), so no neighbouring background comes
+   with them; photos that fill their box stay rectangular.
 4. **Text boxes**: PP-OCRv5 text (Traditional + Simplified Chinese + English), grouped into
-   paragraphs; font size, colour, bold, alignment and line spacing measured from the
-   pixels. Text that no detector box covers is kept too (detector recall is the weak
-   point on real slides), except inside pictures; tilted text stays in the image;
-   vertical Chinese text is rebuilt top to bottom.
+   paragraphs. Per block, the font family and weight are recognised by rendering the
+   line in every font of the set and comparing with the slide (`rebuild/fonts.py`:
+   Microsoft JhengHei, PMingLiU, DFKai-SB, Arial, Calibri, Segoe UI, Times New Roman,
+   Georgia, Comic Sans MS, Consolas); size comes from the ink height, each line's
+   width is fitted with character spacing, and the baseline is placed where it was.
+   Colour, alignment and line spacing are measured too. Text that no detector box covers
+   is kept (detector recall is the weak point on real slides), except inside pictures;
+   tilted text stays in the image; vertical Chinese text is rebuilt top to bottom.
+
+On Windows the real fonts in `C:\Windows\Fonts` are used for matching. On Linux / Colab,
+install the stand-ins first: `sudo apt-get install fonts-noto-cjk fonts-noto-cjk-extra
+fonts-arphic-ukai fonts-comic-neue fonts-liberation fonts-crosextra-carlito`.
 
 `python -m rebuild.check out.pptx SRC` renders the .pptx with LibreOffice and scores it
-against the input (SSIM): real NotebookLM slides 0.77, synthetic 0.89; font size within
-±10 % on 93-97 % of lines. See [`results/rebuild_check.md`](results/rebuild_check.md).
+against the input (SSIM): real NotebookLM slides 0.79, synthetic 0.93; font size within
+±10 % on 93-97 % of lines, font family exact on 100 % (Latin) / 84 % (Chinese) of synthetic blocks. See [`results/rebuild_check.md`](results/rebuild_check.md).
 
 ![Rebuild example](docs/img/rebuild_example.jpg)
 *Left: NotebookLM slide. Right: the rebuilt .pptx rendered by LibreOffice (substitute

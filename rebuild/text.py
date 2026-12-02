@@ -24,7 +24,8 @@ class LineStyle:
     size_px: float       # estimated em size in pixels
     stroke: float        # stroke width / em
     vertical: bool = False   # CJK written top to bottom
-    mask: np.ndarray = field(repr=False, default=None)   # text pixels, same size as ink box
+    mask: np.ndarray = field(repr=False, default=None)   # text pixels (whole image), to paint out
+    ink_mask: np.ndarray = field(repr=False, default=None)   # text pixels inside the ink box, for font matching
 
 
 @dataclass
@@ -106,7 +107,8 @@ def line_style(img, line):
     stroke = 2 * float(np.percentile(dt[mask], 90)) / max(size_px, 1)
     full = np.zeros((H, W), bool)
     full[y0:y1, x0:x1] = mask
-    return LineStyle(line.text, [x0 + ix0, y0 + iy0, ix1 - ix0, ink_h], color, size_px, stroke, vertical, full)
+    return LineStyle(line.text, [x0 + ix0, y0 + iy0, ix1 - ix0, ink_h], color, size_px, stroke, vertical, full,
+                     measure[iy0:iy1, ix0:ix1].copy())
 
 
 def _merge_row(styles):
@@ -122,6 +124,7 @@ def _merge_row(styles):
             if (not s.vertical and not p.vertical and vov > 0.6 * min(h, ph) and -0.6 * min(w, pw) < gap < 0.8 * max(s.size_px, p.size_px)
                     and 0.75 < s.size_px / p.size_px < 1.33):
                 sep = "" if CJK.search(p.text[-1:] + s.text[:1]) else " "
+                old_ink, (px, py, pw, ph) = p.ink_mask, p.ink
                 x0, y0 = min(px, x), min(py, y)
                 x1, y1 = max(px + pw, x + w), max(py + ph, y + h)
                 n0, n1 = len(p.text), len(s.text)
@@ -130,6 +133,11 @@ def _merge_row(styles):
                 p.size_px = (p.size_px * n0 + s.size_px * n1) / (n0 + n1)
                 p.stroke = (p.stroke * n0 + s.stroke * n1) / (n0 + n1)
                 p.mask = p.mask | s.mask
+                im = np.zeros((y1 - y0, x1 - x0), bool)
+                for q, qm in (([px, py], old_ink), (s.ink, s.ink_mask)):
+                    qx, qy = q[0] - x0, q[1] - y0
+                    im[qy:qy + qm.shape[0], qx:qx + qm.shape[1]] |= qm
+                p.ink_mask = im
                 break
         else:
             out.append(s)
