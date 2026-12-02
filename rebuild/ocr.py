@@ -19,6 +19,20 @@ class Line:
     angle: float = 0.0  # degrees, slope of the polygon's top edge
 
 
+FULLWIDTH = {",": "，", ":": "：", ";": "；", "?": "？", "!": "！"}
+
+
+def cjk_punct(text):
+    """OCR returns ASCII punctuation; after a Chinese character the slide has the full-width form."""
+    from .text import CJK
+    out = []
+    for i, ch in enumerate(text):
+        if ch in FULLWIDTH and i and CJK.search(text[i - 1]):
+            ch = FULLWIDTH[ch]
+        out.append(ch)
+    return "".join(out)
+
+
 class Ocr:
     def __init__(self, model_dir=None, min_score=0.5):
         from rapidocr import ModelType, OCRVersion, RapidOCR
@@ -45,7 +59,7 @@ class Ocr:
             return []
         out = []
         for poly, txt, s in zip(r.boxes, r.txts, r.scores):
-            txt = txt.strip()
+            txt = cjk_punct(txt.strip()).replace("((", "(").replace("))", ")")
             if not txt or s < self.min_score or (len(txt) == 1 and s < 0.9):   # lone glyphs: often icons
                 continue
             x0, y0 = poly.min(0)

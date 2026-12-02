@@ -26,6 +26,8 @@ class LineStyle:
     vertical: bool = False   # CJK written top to bottom
     mask: np.ndarray = field(repr=False, default=None)   # text pixels (whole image), to paint out
     ink_mask: np.ndarray = field(repr=False, default=None)   # text pixels inside the ink box, for font matching
+    palette: list = None     # text colours when a line mixes several (else None)
+    col_ids: np.ndarray = field(repr=False, default=None)    # palette index per ink-box column (-1 = no ink)
 
 
 @dataclass
@@ -53,8 +55,9 @@ def line_style(img, line):
     """Separate text pixels from the local background inside one OCR line box."""
     H, W = img.shape[:2]
     x, y, w, h = line.box
-    x0, y0 = max(0, int(x) - 2), max(0, int(y) - 2)
-    x1, y1 = min(W, int(np.ceil(x + w)) + 2), min(H, int(np.ceil(y + h)) + 2)
+    px = max(2, int(0.2 * min(h, w)))   # OCR boxes often clip the first / last glyph (a bracket): look a bit wider
+    x0, y0 = max(0, int(x) - px), max(0, int(y) - 2)
+    x1, y1 = min(W, int(np.ceil(x + w)) + px), min(H, int(np.ceil(y + h)) + 2)
     crop = img[y0:y1, x0:x1].astype(np.float32)
     ring = np.concatenate([crop[:2].reshape(-1, 3), crop[-2:].reshape(-1, 3),
                            crop[:, :2].reshape(-1, 3), crop[:, -2:].reshape(-1, 3)])
@@ -64,13 +67,34 @@ def line_style(img, line):
     mask = dist > thr
     if mask.sum() < 4:
         mask = dist > 0.5 * dist.max()
+    # rows that are almost all "ink" are an underline / highlight bar running under the text: clear
+    # them first, or every glyph touching the bar is dropped together with it
+    ch_, cw_ = mask.shape
+    if cw_ > 4 * ch_:
+        run = max(15, int(0.3 * cw_))
+        bar = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((1, run), np.uint8))
+        bar = cv2.dilate(bar, np.ones((3, 1), np.uint8)).astype(bool)
+        mask &= ~bar
     # drop blobs that touch the crop edge (frame lines, the next line's glyphs) or are thin rules
     n, lab, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     ch, cw = mask.shape
-    bad = [i for i in range(1, n) if st[i, 1] == 0 or st[i, 1] + st[i, 3] >= ch
-           or (st[i, 2] > 0.6 * cw and st[i, 3] < 0.1 * st[i, 2])]
+    # (a tall narrow blob touching the edge is this line's bracket or bar, not a neighbour's sliver)
+    bad = [i for i in range(1, n) if ((st[i, 1] == 0 or st[i, 1] + st[i, 3] >= ch)
+                                      and not (st[i, 3] >= 0.6 * ch and st[i, 2] <= 0.45 * ch))
+           or (st[i, 2] > 0.6 * cw and st[i, 3] < 0.1 * st[i, 2])
+           or (px > 2 and (st[i, 0] == 0 or st[i, 0] + st[i, 2] >= cw))]   # the next word over
     if bad and len(bad) < n - 1:
         mask = mask & ~np.isin(lab, bad)
+    # decorations drawn around text (circles, highlight rings): taller and wider than the glyphs and
+    # mostly hollow. They are neither measured nor painted out, so they stay in the picture.
+    n, lab, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    hts = st[1:, cv2.CC_STAT_HEIGHT] if n > 1 else np.array([0])
+    ref = float(np.percentile(hts[hts >= 0.3 * hts.max()], 75)) if n > 3 else 0.0
+    deco = [i for i in range(1, n) if ref and st[i, 3] > 1.2 * ref and st[i, 2] > 0.6 * ref
+            and st[i, cv2.CC_STAT_AREA] < 0.3 * st[i, 2] * st[i, 3]]
+    if deco and len(deco) < n - 1:
+        mask = mask & ~np.isin(lab, deco)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     # measure on the line's main band only: blobs wholly above / below it are i-dots, accents or
     # the tops of the next line (they are still painted out with the rest of the mask)
     measure = mask
@@ -96,6 +120,15 @@ def line_style(img, line):
     # (measured on 40 synthetic slides with known sizes: median error 2-6 %, IQR about ±4 %)
     ratio = (1.05 if brackets else 0.97) if cjk else 0.74 + 0.2 * has_desc if has_cap else (0.64 if only_t else 0.54) + 0.2 * has_desc
     size_px = ink_h / ratio
+    # sub- and superscripts (x₁, wcwᴿ) stretch the ink extent: check against the glyphs' own heights
+    # (thin glyphs such as | l 1 and brackets run past the cap height, so they are left out)
+    wide = [i for i in range(1, n) if st[i, 2] >= 0.35 * st[i, 3]]
+    if len(wide) >= 3:
+        hts = st[wide, cv2.CC_STAT_HEIGHT]
+        comp_h = float(np.percentile(hts[hts >= 0.3 * hts.max()], 90))
+        size_comp = comp_h / (0.92 if cjk else 0.74 if has_cap else 0.54)
+        if size_px > 1.15 * size_comp:
+            size_px = size_comp
     vertical = cjk and len(line.text) >= 2 and h > 1.8 * w
     if vertical:
         size_px = (ix1 - ix0) / 0.95
@@ -103,12 +136,48 @@ def line_style(img, line):
         size_px = float(np.clip(size_px, 0.55 * h, 1.1 * h))
     strong = mask & (dist >= np.percentile(dist[mask], 60))
     color = tuple(int(c) for c in np.median(crop[strong], 0))
+    core = cv2.erode(mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)   # glyph cores, no anti-aliasing
+    palette, col_ids = _colour_columns(crop, core if core.sum() > 60 else mask, ix0, ix1)
+    if palette:   # the commonest colour must be the line's text colour, else it is overlap (pins, notes)
+        ids = col_ids[col_ids >= 0]
+        main = palette[int(np.bincount(ids).argmax())] if len(ids) else None
+        if main is None or np.linalg.norm(np.array(main, float) - color) > 60:
+            palette, col_ids = None, None
     dt = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
     stroke = 2 * float(np.percentile(dt[mask], 90)) / max(size_px, 1)
     full = np.zeros((H, W), bool)
     full[y0:y1, x0:x1] = mask
     return LineStyle(line.text, [x0 + ix0, y0 + iy0, ix1 - ix0, ink_h], color, size_px, stroke, vertical, full,
-                     measure[iy0:iy1, ix0:ix1].copy())
+                     measure[iy0:iy1, ix0:ix1].copy(), palette, col_ids)
+
+
+def _colour_columns(crop, strong, ix0, ix1):
+    """Lines like "如果 A → x₁Bx₂" mix black, red and blue. Cluster the text colours (k-means,
+    k <= 3) and say which colour each ink column has. -> (palette or None, column ids or None)."""
+    px = crop[strong].astype(np.float32)
+    if len(px) < 60:
+        return None, None
+    lab = cv2.cvtColor(px.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
+    lab[:, 0] *= 0.3     # hue matters, lightness much less (black vs dark-grey anti-aliasing is one colour)
+    best = None
+    for k in (2, 3):
+        crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0)
+        _, lbl, cen = cv2.kmeans(lab, k, None, crit, 2, cv2.KMEANS_PP_CENTERS)
+        share = np.bincount(lbl.ravel(), minlength=k) / len(lbl)
+        sep = min(np.linalg.norm(cen[i] - cen[j]) for i in range(k) for j in range(i + 1, k))
+        if share.min() >= 0.035 and sep > 30:
+            best = (lbl.ravel(), k)
+    if best is None:
+        return None, None
+    lbl, k = best
+    palette = [tuple(int(c) for c in np.median(px[lbl == i], 0)) for i in range(k)]
+    ys, xs = np.nonzero(strong)
+    cols = np.full(ix1 - ix0, -1, int)
+    for c in range(ix0, ix1):
+        sel = lbl[xs == c]
+        if len(sel):
+            cols[c - ix0] = np.bincount(sel, minlength=k).argmax()
+    return palette, cols
 
 
 def _merge_row(styles):
@@ -128,7 +197,13 @@ def _merge_row(styles):
                 x0, y0 = min(px, x), min(py, y)
                 x1, y1 = max(px + pw, x + w), max(py + ph, y + h)
                 n0, n1 = len(p.text), len(s.text)
-                p.text += sep + s.text
+                add = s.text
+                if gap < 0.5 * s.size_px:   # neighbouring pieces repeat characters: "Distortion (" + "(破壞..."
+                    for k in range(min(len(p.text), len(add)), 0, -1):
+                        if p.text.endswith(add[:k]) and (k >= 2 or not add[:1].isalnum()):
+                            add = add[k:]
+                            break
+                p.text += (sep if add[:1] not in "),.;:!?" else "") + add
                 p.ink = [x0, y0, x1 - x0, y1 - y0]
                 p.size_px = (p.size_px * n0 + s.size_px * n1) / (n0 + n1)
                 p.stroke = (p.stroke * n0 + s.stroke * n1) / (n0 + n1)
@@ -138,6 +213,7 @@ def _merge_row(styles):
                     qx, qy = q[0] - x0, q[1] - y0
                     im[qy:qy + qm.shape[0], qx:qx + qm.shape[1]] |= qm
                 p.ink_mask = im
+                p.palette, p.col_ids = None, None
                 break
         else:
             out.append(s)
