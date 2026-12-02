@@ -10,6 +10,7 @@ albumentations>=2.0
 pyyaml
 # step 3+: OCR, rebuilder, demo
 rapidocr>=3.0
+opencc-python-reimplemented   # optional: fixes stray Simplified chars from OCR
 onnxruntime
 opencv-python-headless
 gradio

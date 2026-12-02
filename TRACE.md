@@ -5,6 +5,22 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-02 — Rebuilder v4: Traditional Chinese output
+
+Cooper saw CFG_03 come out looking Simplified.
+
+**Done**
+- The text itself was Traditional; the runs had no language tag, so LibreOffice drew
+  Simplified glyph forms (colon/comma in the lower-left corner). Every run now carries
+  `lang="zh-TW"` when it holds Chinese, `en-US` otherwise.
+- PP-OCRv5 reads both scripts with one model and sometimes emits a Simplified
+  character (NPDA_09: 例题示范). When a slide is mostly Traditional, lines with
+  characters Big5 cannot encode are converted with OpenCC `s2tw` (台/凶/秘 kept);
+  Simplified slides are left alone. OpenCC is an optional dependency.
+- Real slides SSIM 0.797.
+
+---
+
 ## 2026-12-02 — Rebuilder v3: Camera_08 / CFG_03 / NPDA_09 fixes
 
 Cooper pointed at three v2 comparisons that still looked wrong.

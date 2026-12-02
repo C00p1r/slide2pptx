@@ -183,6 +183,13 @@ def _set_font(run, name, ea_name):
         if el is None:
             el = etree.SubElement(rPr, qn(tag))
         el.set("typeface", val)
+    # Without a language tag renderers pick their default CJK locale and draw
+    # Simplified/Japanese glyph forms (e.g. bottom-left "：，").
+    if CJK.search(run.text or ""):
+        rPr.set("lang", "zh-TW")
+        rPr.set("altLang", "en-US")
+    else:
+        rPr.set("lang", "en-US")
 
 
 def _set_background(slide, arr):
