@@ -353,22 +353,52 @@ class Rebuilder:
             para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
             para.alignment = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER, "right": PP_ALIGN.RIGHT}[align]
             para.line_spacing = Pt(round(pitch * pt_per_px, 1))
-            run = para.add_run()
-            run.text = s.text
-            run.font.size = Pt(size_pt)
-            run.font.bold = bold
-            run.font.color.rgb = RGBColor(*s.color)
-            _set_font(run, name, name if cjk else self.fonts["cjk"])
-            # fit the width: character spacing makes the line as long as on the slide
-            if cand and len(s.text) > 1:
+            # fit the width: character spacing makes the line as long as on the slide; if the
+            # text is longer than the slide's line even when tightened, this line gets smaller
+            line_pt, spc = size_pt, 0
+            n = len(s.text)
+            if cand and n > 1:
                 rw = fonts.ink_width(s.text, cand, bold, size_px)
                 if rw:
-                    per_gap = (s.ink[2] - rw) / (len(s.text) - 1)
-                    per_gap = float(np.clip(per_gap, -0.06 * size_px, 0.25 * size_px))   # squeezing looks worse than a short line
-                    spc = int(round(per_gap * pt_per_px * 100))
-                    if abs(spc) >= 10:
-                        run._r.get_or_add_rPr().set("spc", str(spc))
+                    per_gap = (s.ink[2] - rw) / (n - 1)
+                    lo, hi = -0.06 * size_px, (1.5 if n <= 8 else 0.12) * size_px   # long lines: no letter-spread look
+                    if per_gap < lo:
+                        line_pt = max(6.0, round(size_pt * s.ink[2] / rw * 2) / 2)
+                        rw2 = rw * line_pt / size_pt
+                        per_gap = (s.ink[2] - rw2) / (n - 1)
+                    spc = int(round(float(np.clip(per_gap, lo, hi)) * pt_per_px * 100))
+            for text, color in self._colour_runs(s, cand, bold):
+                run = para.add_run()
+                run.text = text
+                run.font.size = Pt(line_pt)
+                run.font.bold = bold
+                run.font.color.rgb = RGBColor(*color)
+                _set_font(run, name, name if cjk else self.fonts["cjk"])
+                if abs(spc) >= 10:
+                    run._r.get_or_add_rPr().set("spc", str(spc))
         tb.name = b.cls
+
+    @staticmethod
+    def _colour_runs(s, cand, bold):
+        """Split a line into runs of one colour each, using the colour of the ink columns
+        under each character (character positions from the matched font's advances)."""
+        if not s.palette or s.col_ids is None or not cand or len(s.text) < 2:
+            return [(s.text, s.color)]
+        path, index, _ = fonts.font_file(cand, bold)
+        f = fonts._pil(path, index, 64)
+        edges = [f.getlength(s.text[:i]) for i in range(len(s.text) + 1)]
+        scale = len(s.col_ids) / max(1e-6, edges[-1])
+        runs = []
+        for i, ch in enumerate(s.text):
+            c0, c1 = int(edges[i] * scale), max(int(edges[i] * scale) + 1, int(edges[i + 1] * scale))
+            ids = s.col_ids[c0:c1]
+            ids = ids[ids >= 0]
+            k = int(np.bincount(ids).argmax()) if len(ids) and not ch.isspace() else (runs[-1][1] if runs else 0)
+            if runs and runs[-1][1] == k:
+                runs[-1][0] += ch
+            else:
+                runs.append([ch, k])
+        return [(t, s.palette[k]) for t, k in runs]
 
     def _add_vertical(self, slide, b, E, pt_per_px, bold, name):
         """Top-to-bottom CJK: one character per centred line (renders the same everywhere)."""

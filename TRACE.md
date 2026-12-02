@@ -5,6 +5,33 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-02 — Rebuilder v3: Camera_08 / CFG_03 / NPDA_09 fixes
+
+Cooper pointed at three v2 comparisons that still looked wrong.
+
+**Done**
+- Lines with several colours (CFG red/blue symbols) are split into coloured runs: the
+  ink is clustered in Lab, each column gets a colour, characters map to columns by
+  their advance in the chosen font.
+- Font size taken from the p90 height of the glyph components, so subscripts and
+  superscripts no longer make a line look bigger.
+- Hollow decorations (hand-drawn red circles) are left in the background instead of
+  being erased and counted as text; horizontal underline bars touching a word are
+  removed with a morphological opening, so the "(" attached to Camera_08's underline
+  survives and is not duplicated.
+- Lines that would need strongly negative character spacing are shrunk instead.
+- OCR text: ASCII `,:;?!` after Chinese become full-width; "((" / "))" collapsed.
+- Real slides SSIM 0.792 → 0.796 (Camera 0.791, CFG 0.829, NPDA 0.752).
+
+**Issues & fixes**
+- Padding crops vertically broke NPDA's header boxes → horizontal padding only, by
+  0.2·min(h, w) so vertical text is not hurt.
+
+**Next**
+- OCR flattens math subscripts into plain text; some short labels judged bold.
+
+---
+
 ## 2026-12-02 — Rebuilder v2: font recognition, width fitting, icon cut-outs
 
 Cooper's review of the first .pptx: (1) every text used the same font, (2) some text did
