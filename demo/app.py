@@ -1,4 +1,4 @@
-"""Gradio demo: upload slide images (or a NotebookLM .pptx), download an editable .pptx.
+"""Gradio demo: upload slide images, a PDF or a NotebookLM .pptx, download an editable .pptx.
 
     python -m demo.app --weights runs/ratio/r0.50/weights/last.pt
     python -m demo.app --weights path/to/two_stage_dets_folder      # any detector JSON works too
@@ -13,7 +13,7 @@ from detector.predict import COLORS
 from rebuild.build import Rebuilder
 from rebuild.detect import load_detector
 from rebuild.ocr import Ocr
-from rebuild.run import convert, load_images
+from rebuild.run import NoSlides, convert, load_images
 
 
 def make_app(detector, rebuilder):
@@ -23,13 +23,18 @@ def make_app(detector, rebuilder):
         if not files:
             raise gr.Error("Upload slide images or a .pptx first.")
         rebuilder.native_shapes, rebuilder.keep_orphans = native_shapes, orphan_text
-        images = []
-        for f in files:
-            path = f if isinstance(f, str) else f.name
-            images += load_images(path)
-        log, previews = [], []
-        out = os.path.join(tempfile.mkdtemp(), "slides_editable.pptx")
-        convert(images, detector, rebuilder, out, log=log.append)
+        log, previews, images = [], [], []
+        try:
+            for f in files:
+                path = f if isinstance(f, str) else f.name
+                images += load_images(path, log=log.append)
+            if not images:
+                raise NoSlides("\n".join(log) or "no slide images found in the upload")
+            out = os.path.join(tempfile.mkdtemp(), "slides_editable.pptx")
+            convert(images, detector, rebuilder, out, log=log.append)
+        except NoSlides as e:
+            raise gr.Error(f"{e}\n\nUpload slide images, a PDF, or a NotebookLM .pptx (one picture per slide). "
+                           "For a Canva deck, export it as PNG or PDF first.", duration=None)
         for name, img in images[:12]:
             vis = Image.fromarray(img)
             d = ImageDraw.Draw(vis)
@@ -44,7 +49,7 @@ def make_app(detector, rebuilder):
                     "Boxes: red title, blue text, green shape, orange picture, purple icon.")
         with gr.Row():
             with gr.Column():
-                files = gr.File(file_count="multiple", file_types=["image", ".pptx"], label="Slide images or NotebookLM .pptx")
+                files = gr.File(file_count="multiple", file_types=["image", ".pptx", ".pdf"], label="Slide images, PDF, or NotebookLM .pptx")
                 native = gr.Checkbox(True, label="Flat shapes as native PowerPoint shapes")
                 orphan = gr.Checkbox(True, label="Keep text the detector missed (OCR only)")
                 btn = gr.Button("Convert", variant="primary")
