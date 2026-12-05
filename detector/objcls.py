@@ -307,6 +307,8 @@ def predict(a):
     clf, ocr = ObjectClassifier(a.weights, a.device), Ocr()
     files = [a.src] if os.path.isfile(a.src) else sorted(
         f for f in glob.glob(os.path.join(a.src, "*")) if f.lower().endswith(EXT))
+    if not files:
+        raise SystemExit(f"no images in {a.src}")
     os.makedirs(a.out, exist_ok=True)
     for f in files:
         stem = os.path.splitext(os.path.basename(f))[0]
@@ -357,6 +359,8 @@ def ap50(dets, gts):
 def evaluate(a):
     from PIL import Image
     imgs = sorted(f for f in glob.glob(os.path.join(a.real, "images", "test", "*")) if f.lower().endswith(EXT))
+    if not imgs:
+        raise SystemExit(f"no images in {a.real}/images/test: copy the labelled set (data/real/yolo) there first")
     gts = {c: {} for c in YOLO_CLASSES}
     for f in imgs:
         stem = os.path.splitext(os.path.basename(f))[0]
