@@ -5,6 +5,38 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-05 — Why real-slide detection is weak; text grouping from OCR
+
+**Done**
+- Diagnosis (thread "Diagnose poor detection on real slides"): not too few steps (synthetic val
+  mAP50-95 0.946 at epoch 20, 0.963 at 30), not missing preprocessing (YOLO letterboxes; train and
+  test both 1280). The sim2real augmentation covers pixel-level differences, not content: synthetic
+  icons are 80 % colour emoji, NotebookLM icons are line art and illustrations. Real recall is the
+  loss (0.45): 27 icons, 41 shapes and 51 text blocks are never detected at conf 0.25.
+- Text blocks now come from the OCR lines (`build_blocks(group_by="ocr")`, the new default):
+  lines are grouped by spacing, alignment, size and colour; the detector only marks titles and
+  pictures (picture/icon boxes hide text only at conf >= 0.6); without a detector title box the
+  biggest block in the top 30 % becomes the title. `_merge_row` no longer joins pieces of
+  different colour (neighbouring captions).
+- `tools/eval_text_blocks.py`: block recall / precision / F1 on the 20 labelled slides
+  (IoU >= 0.5 against the label boxes).
+
+| text blocks (20 real slides, 206 title+text labels) | R | P | F1 | titles right |
+|---|---|---|---|---|
+| before: grouping by YOLO R=0.5 box | 0.714 | 0.758 | 0.735 | 12/17 |
+| after: same, with alignment + colour rules | 0.743 | 0.757 | 0.750 | 12/17 |
+| after: OCR grouping, no detector | 0.796 | 0.759 | 0.777 | 11/17 |
+| after: OCR grouping + YOLO classes (default) | 0.777 | 0.780 | **0.779** | 13/17 |
+
+For comparison, YOLO's own text boxes find 0.60 of text blocks and 0.71 of titles.
+The rules were tuned on these same 20 slides, so the numbers are slightly optimistic.
+
+**Issues & fixes**
+- Remaining misses: tilted lines (kept in the image by design), single glyphs inside diagrams
+  (OCR drops lone characters below 0.9 confidence), icons inside the first line's ink box.
+
+---
+
 ## 2026-12-02 — Rebuilder v3: Camera_08 / CFG_03 / NPDA_09 fixes
 
 Cooper pointed at three v2 comparisons that still looked wrong.
