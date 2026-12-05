@@ -14,3 +14,4 @@ opencc-python-reimplemented   # optional: fixes stray Simplified chars from OCR
 onnxruntime
 opencv-python-headless
 gradio
+pymupdf                       # optional: PDF input for rebuild / demo
