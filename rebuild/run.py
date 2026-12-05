@@ -88,9 +88,10 @@ def main():
                     help="drop OCR lines that no title/text box covers (default keeps them)")
     ap.add_argument("--ocr-dir", help="folder with det.onnx, rec.onnx, dict.txt (offline OCR models)")
     ap.add_argument("--debug", help="folder for detection drawings and text-free backgrounds")
+    ap.add_argument("--objcls", help="object classifier weights (detector/objcls.py): add proposal shapes and icons")
     a = ap.parse_args()
 
-    det = load_detector(a.weights or a.dets, **({"conf": a.conf, "imgsz": a.imgsz} if a.weights else {}))
+    det = load_detector(a.weights or a.dets, objcls=a.objcls, **({"conf": a.conf, "imgsz": a.imgsz} if a.weights else {}))
     rb = Rebuilder(Ocr(a.ocr_dir), native_shapes=not a.no_native_shapes, keep_orphan_text=not a.detected_text_only)
     print("saved", convert(load_images(a.src), det, rb, a.out, a.debug))
 

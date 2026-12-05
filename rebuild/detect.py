@@ -42,7 +42,33 @@ class JsonDetector:
         return d["detections"] if isinstance(d, dict) else d
 
 
-def load_detector(spec, **kw):
+class WithObjects:
+    """Adds shapes and icons from image-processing proposals + CNN classifier (detector/objcls.py)
+    to another detector's boxes. On the 20 labelled real slides: icon AP50 0.33 -> 0.50,
+    shape 0.28 -> 0.33 on top of YOLO R=0.5."""
+
+    def __init__(self, base, weights, classes=("shape", "icon"), conf=0.3, ocr=None):
+        from detector.objcls import ObjectClassifier
+
+        self.base, self.clf, self.classes, self.conf = base, ObjectClassifier(weights), classes, conf
+        self.ocr, self.name = ocr, f"{base.name}+objcls"
+
+    def __call__(self, image_path, img_rgb=None):
+        import numpy as np
+        from PIL import Image
+
+        from detector.objcls import nms, objects
+        if self.ocr is None:
+            from .ocr import Ocr
+            self.ocr = Ocr()
+        img = img_rgb if img_rgb is not None else np.array(Image.open(image_path).convert("RGB"))
+        extra = [d for d in objects(img, [l.box for l in self.ocr(img)], self.clf, self.conf) if d["cls"] in self.classes]
+        return nms(list(self.base(image_path, img_rgb)) + extra)
+
+
+def load_detector(spec, objcls=None, **kw):
     if spec.endswith(".json") or os.path.isdir(spec):
-        return JsonDetector(spec)
-    return YoloDetector(spec, **kw)
+        det = JsonDetector(spec)
+    else:
+        det = YoloDetector(spec, **kw)
+    return WithObjects(det, objcls) if objcls else det
