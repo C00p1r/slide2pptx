@@ -61,10 +61,12 @@ def main():
     ap.add_argument("--weights", required=True, help="detector .pt, or a detector JSON folder")
     ap.add_argument("--conf", type=float, default=0.25)
     ap.add_argument("--ocr-dir")
+    ap.add_argument("--objcls", help="object classifier weights (detector/objcls.py): add proposal shapes and icons")
     ap.add_argument("--share", action="store_true")
     ap.add_argument("--port", type=int, default=7860)
     a = ap.parse_args()
-    det = load_detector(a.weights, **({} if a.weights.endswith(".json") or os.path.isdir(a.weights) else {"conf": a.conf}))
+    det = load_detector(a.weights, objcls=a.objcls,
+                        **({} if a.weights.endswith(".json") or os.path.isdir(a.weights) else {"conf": a.conf}))
     make_app(det, Rebuilder(Ocr(a.ocr_dir))).launch(share=a.share, server_port=a.port)
 
 

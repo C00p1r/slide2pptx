@@ -31,6 +31,15 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 For comparison, YOLO's own text boxes find 0.60 of text blocks and 0.71 of titles.
 The rules were tuned on these same 20 slides, so the numbers are slightly optimistic.
 
+- **Proposals + CNN classifier for shapes and icons** (`detector/proposals.py`,
+  `detector/objcls.py`, `notebooks/train_objcls.ipynb`). Boxes come from plain image
+  processing (colour distance to a median-blurred background with Otsu, plus Canny edges, OCR
+  text masked out, contours); a small CNN trained on crops of synthetic slides labels each one
+  background / shape / picture / icon. Proposals cover 0.62 of real icons and 0.54 of shapes
+  (YOLO 0.34 / 0.25). Added to YOLO's boxes, on the 20 real slides: icon AP50 0.33 -> 0.50,
+  shape 0.28 -> 0.33, mean AP50 0.459 -> 0.503 (`results/objcls/real20.md`; first CPU run on
+  700 slides). `rebuild.run` and the demo take `--objcls weights.pt` to use it.
+
 **Issues & fixes**
 - Remaining misses: tilted lines (kept in the image by design), single glyphs inside diagrams
   (OCR drops lone characters below 0.9 confidence), icons inside the first line's ink box.
