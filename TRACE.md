@@ -5,6 +5,31 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-06 (evening) — Generator v2: arrows, connectors, frames in frames
+
+**Done**
+- On the 20 real slides, NotebookLM-style YOLO ∪ CV proposals still missed 49 of 106 shapes,
+  mostly arrows, thin connectors and frames inside frames. The generator had almost none.
+- `slidegen/nlm.py`: `arrow()` draws along any path (straight, elbow, bezier curve, elliptic
+  arc), with filled / open / wide heads, double heads, dashes, dot-ended connectors, hand-drawn
+  wobble and glow on dark themes; the box is the tight box of the drawn pixels.
+  `block_arrow()` draws fat block arrows (filled or outline, notched tail).
+- `slidegen/layout.py`, on nlm slides only (all labelled `shape`):
+  - `t_cards`: arrows or connectors across wider gaps (45 %), coloured header bands (30 %),
+    2–3 small boxes stacked inside each card (25 %), one frame around all cards (25 %);
+  - `t_process`: arrows between ovals / rounded steps (60 %);
+  - `t_random`: an `arrow` element kind;
+  - new `flow` layout (30 % of nlm template slides): a row of boxes with arrows and an optional
+    cycle arc back to the start, a cycle of boxes joined by arcs, hub-and-spoke, or a column of
+    steps; sometimes framed.
+- Old datasets still reproduce: with `--nlm-ratio 0` the labels are byte-identical to before.
+- `notebooks/train_nlm2.ipynb`: same recipe as `train_nlm.ipynb` with new pools
+  (`pool_nlm2_*`, seeds 12/13) into `runs/nlm2`, compared with plain and NotebookLM v1.
+  Samples: `docs/img/nlm2_samples.jpg`.
+
+**Next**
+- Run `train_nlm2.ipynb` on Colab; look at shape recall on the real slides.
+
 ## 2026-12-06 — NotebookLM-style generator (`--nlm-ratio`)
 
 **Done**
