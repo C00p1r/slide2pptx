@@ -27,8 +27,10 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
   (`pool_nlm2_*`, seeds 12/13) into `runs/nlm2`, compared with plain and NotebookLM v1.
   Samples: `docs/img/nlm2_samples.jpg`.
 
-**Next**
-- Run `train_nlm2.ipynb` on Colab; look at shape recall on the real slides.
+**Result** (`results/nlm2_real.md`, 20 real slides): shape AP50 0.32 → 0.58 and recall
+0.22 → 0.58 against v1; mAP50 over all classes 0.441 → 0.507, best so far. With the CV
+proposals, shape recall 0.47 → 0.73 and mean AP50 0.503 → 0.543. Pictures got worse
+(12 labels, 1–2 boxes).
 
 ## 2026-12-06 — NotebookLM-style generator (`--nlm-ratio`)
 
