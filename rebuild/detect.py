@@ -66,9 +66,35 @@ class WithObjects:
         return nms(list(self.base(image_path, img_rgb)) + extra)
 
 
-def load_detector(spec, objcls=None, **kw):
+class Tidy:
+    """detector.objcls.tidy on another detector's boxes: shapes need conf >= 0.5, and a shape
+    box on top of an icon / picture box is dropped. On the 20 real slides at the rebuild's
+    operating point: shape precision 0.47 -> 0.66, recall 0.61 -> 0.55 (results/shape_fp.md)."""
+
+    def __init__(self, base):
+        self.base, self.name = base, base.name
+
+    def __call__(self, image_path, img_rgb=None):
+        from detector.objcls import tidy
+        return tidy(list(self.base(image_path, img_rgb)))
+
+
+# Best setup on the real slides (docs/HANDOFF.md): NotebookLM v2 YOLO + proposals/CNN.
+DEFAULT_WEIGHTS = "runs/nlm2/r0.50/weights/last.pt"
+DEFAULT_OBJCLS = "runs/objcls_cpu700/best.pt"
+
+
+def load_detector(spec=None, objcls=None, tidy=True, **kw):
+    """spec / objcls default to DEFAULT_WEIGHTS / DEFAULT_OBJCLS; objcls=False turns the
+    classifier off, tidy=False keeps every box (for AP evaluation)."""
+    spec = spec or DEFAULT_WEIGHTS
+    if objcls is None:
+        objcls = DEFAULT_OBJCLS if os.path.exists(DEFAULT_OBJCLS) else None
+    if not os.path.exists(spec):
+        raise FileNotFoundError(f"{spec} not found: copy it from Drive slide2pptx/{spec} (docs/HANDOFF.md)")
     if spec.endswith(".json") or os.path.isdir(spec):
         det = JsonDetector(spec)
     else:
         det = YoloDetector(spec, **kw)
-    return WithObjects(det, objcls) if objcls else det
+    det = WithObjects(det, objcls) if objcls else det
+    return Tidy(det) if tidy else det

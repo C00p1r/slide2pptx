@@ -1,6 +1,7 @@
 """Slide image(s) -> one editable .pptx.
 
-    python -m rebuild.run SRC --weights runs/ratio/r0.50/weights/last.pt --out out.pptx
+    python -m rebuild.run SRC --out out.pptx       # NotebookLM v2 YOLO + objcls (runs/, see HANDOFF)
+    python -m rebuild.run SRC --weights runs/ratio/r0.50/weights/last.pt --no-objcls --out out.pptx
     python -m rebuild.run SRC --dets results/pred_real --out out.pptx     # boxes from any model
 
 SRC is an image, a folder of images, or a NotebookLM .pptx export (its slide pictures
@@ -77,8 +78,8 @@ def convert(images, detector, rebuilder, out, debug=None, log=print):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src", help="image, folder of images, or NotebookLM .pptx")
-    g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--weights", help="detector weights (.pt)")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--weights", help="detector weights (.pt), default runs/nlm2/r0.50/weights/last.pt")
     g.add_argument("--dets", help="detector JSON file or folder (detector/predict.py format)")
     ap.add_argument("--out", default="results/rebuilt.pptx")
     ap.add_argument("--conf", type=float, default=0.25)
@@ -88,10 +89,14 @@ def main():
                     help="drop OCR lines that no title/text box covers (default keeps them)")
     ap.add_argument("--ocr-dir", help="folder with det.onnx, rec.onnx, dict.txt (offline OCR models)")
     ap.add_argument("--debug", help="folder for detection drawings and text-free backgrounds")
-    ap.add_argument("--objcls", help="object classifier weights (detector/objcls.py): add proposal shapes and icons")
+    ap.add_argument("--objcls", help="object classifier weights (detector/objcls.py): add proposal shapes and icons; "
+                                     "default runs/objcls_cpu700/best.pt when present")
+    ap.add_argument("--no-objcls", action="store_true", help="YOLO boxes only")
+    ap.add_argument("--no-tidy", action="store_true", help="keep low-conf shapes and shapes on icons/pictures")
     a = ap.parse_args()
 
-    det = load_detector(a.weights or a.dets, objcls=a.objcls, **({"conf": a.conf, "imgsz": a.imgsz} if a.weights else {}))
+    det = load_detector(a.weights or a.dets, objcls=False if a.no_objcls else a.objcls, tidy=not a.no_tidy,
+                        **({} if a.dets else {"conf": a.conf, "imgsz": a.imgsz}))
     rb = Rebuilder(Ocr(a.ocr_dir), native_shapes=not a.no_native_shapes, keep_orphan_text=not a.detected_text_only)
     print("saved", convert(load_images(a.src), det, rb, a.out, a.debug))
 

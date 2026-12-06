@@ -1,6 +1,7 @@
 """Gradio demo: upload slide images (or a NotebookLM .pptx), download an editable .pptx.
 
-    python -m demo.app --weights runs/ratio/r0.50/weights/last.pt
+    python -m demo.app                                   # NotebookLM v2 YOLO + objcls from runs/
+    python -m demo.app --weights runs/ratio/r0.50/weights/last.pt --no-objcls
     python -m demo.app --weights path/to/two_stage_dets_folder      # any detector JSON works too
 """
 import argparse
@@ -58,15 +59,17 @@ def make_app(detector, rebuilder):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--weights", required=True, help="detector .pt, or a detector JSON folder")
+    ap.add_argument("--weights", help="detector .pt, or a detector JSON folder (default runs/nlm2/r0.50/weights/last.pt)")
     ap.add_argument("--conf", type=float, default=0.25)
     ap.add_argument("--ocr-dir")
-    ap.add_argument("--objcls", help="object classifier weights (detector/objcls.py): add proposal shapes and icons")
+    ap.add_argument("--objcls", help="object classifier weights (default runs/objcls_cpu700/best.pt when present)")
+    ap.add_argument("--no-objcls", action="store_true", help="YOLO boxes only")
     ap.add_argument("--share", action="store_true")
     ap.add_argument("--port", type=int, default=7860)
     a = ap.parse_args()
-    det = load_detector(a.weights, objcls=a.objcls,
-                        **({} if a.weights.endswith(".json") or os.path.isdir(a.weights) else {"conf": a.conf}))
+    w = a.weights
+    det = load_detector(w, objcls=False if a.no_objcls else a.objcls,
+                        **({} if w and (w.endswith(".json") or os.path.isdir(w)) else {"conf": a.conf}))
     make_app(det, Rebuilder(Ocr(a.ocr_dir))).launch(share=a.share, server_port=a.port)
 
 

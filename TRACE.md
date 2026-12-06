@@ -5,6 +5,26 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-06 (night) — Cleaner shapes, v2 + objcls as default, rebuild.check in the cloud
+
+**Done**
+- Wrong shape boxes analysed (`results/shape_fp.md`): a third are icons labelled as shape, the
+  rest mostly low-confidence decorations; almost none sit inside text.
+- `detector.objcls.tidy`: shape conf ≥ 0.5 and no shape on top of an icon / picture box. Shape
+  precision 0.47 → 0.68, F1 0.53 → 0.61 at the rebuild's operating point.
+- `drop_grid_cells`: proposals that repeat one size ≥ 8 times (table / grid cells) are dropped.
+- `rebuild.run` and `demo.app` default to v2 YOLO + objcls + tidy.
+
+**Issues & fixes**
+- Picture boxes from the plain model (handoff item 4) were worse at the operating point
+  (F1 0.13 vs 0.27); not adopted. Only 12 labelled pictures.
+- `rebuild.check` needed CJK fonts: `apt-get install fonts-noto-cjk` in the container fixes it.
+
+**Next**
+- Held-out real test set; icon precision (0.36) is now the weakest object score.
+
+---
+
 ## 2026-12-06 (evening) — Generator v2: arrows, connectors, frames in frames
 
 **Done**
