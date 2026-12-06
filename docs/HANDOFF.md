@@ -33,6 +33,13 @@ Run the full pipeline:
 python -m rebuild.run IMAGE --weights runs/nlm2/r0.50/weights/last.pt --objcls runs/objcls_cpu700/best.pt
 ```
 
+## Update (thread 2, 2026-12-06)
+- `rebuild.check` runs in the cloud now (Noto CJK + LibreOffice): mean SSIM 0.795 on the 10 demo slides.
+- v2 YOLO + objcls is the default in `rebuild.run` / `demo.app` (`--no-objcls`, `--no-tidy` to turn off).
+- Shapes: `detector.objcls.tidy` (floor 0.5, drop shapes on icons/pictures): precision 0.47 -> 0.68,
+  F1 0.53 -> 0.61. Grid cells no longer become icons. Picture-from-plain-model: tested, not adopted.
+  Details: `results/shape_fp.md`.
+
 ## To do, in order
 
 **Before the code freeze (12/10)**

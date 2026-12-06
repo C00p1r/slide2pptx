@@ -288,9 +288,37 @@ def nms(dets, thr=0.5):
     return keep
 
 
+# Per-class floor and cross-class clean-up for the final boxes (chosen on the 20 real slides,
+# results/shape_fp.md). Shape F1 0.53 -> 0.60: most wrong shapes were low-confidence boxes or a
+# second, "shape" box on an icon / picture that is already detected.
+CLASS_CONF = {"shape": 0.5}
+XCLASS_IOU = 0.3
+
+
+def tidy(dets, class_conf=CLASS_CONF, xclass_iou=XCLASS_IOU, xclass_conf=0.25):
+    """Drop boxes below their class floor, then shapes that overlap an icon or picture box
+    (only icon / picture boxes at conf >= xclass_conf count, so low-conf eval runs stay fair)."""
+    from .proposals import iou
+    dets = [d for d in dets if d["conf"] >= class_conf.get(d["cls"], 0.0)]
+    objs = [d["bbox"] for d in dets if d["cls"] in ("icon", "picture") and d["conf"] >= xclass_conf]
+    return [d for d in dets if d["cls"] != "shape" or all(iou(d["bbox"], b) < xclass_iou for b in objs)]
+
+
+def drop_grid_cells(boxes, min_group=8, tol=0.15):
+    """Drop boxes that come in a run of >= min_group of the same size: cells of a table or
+    grid drawing (each cell is a closed contour), not icons. Real slides rarely repeat one
+    icon size 8 times."""
+    keep = []
+    for b in boxes:
+        same = sum(abs(c[2] - b[2]) <= tol * b[2] and abs(c[3] - b[3]) <= tol * b[3] for c in boxes)
+        if same < min_group:
+            keep.append(b)
+    return keep
+
+
 def objects(img, text_boxes, clf, min_conf=0.3):
     from .proposals import propose
-    boxes = propose(img, text_boxes)
+    boxes = drop_grid_cells(propose(img, text_boxes))
     probs = clf(img, boxes)
     dets = []
     for b, p in zip(boxes, probs):
@@ -318,6 +346,8 @@ def predict(a):
             y = json.load(open(os.path.join(a.yolo, stem + ".json"), encoding="utf-8"))["detections"]
             keep = ("title", "text") if a.mode == "replace" else tuple(YOLO_CLASSES)
             dets = nms([d for d in y if d["cls"] in keep and d["conf"] >= a.yolo_conf] + dets)
+        if a.tidy:
+            dets = tidy(dets, class_conf={} if a.tidy == "xclass" else CLASS_CONF)
         with open(os.path.join(a.out, stem + ".json"), "w", encoding="utf-8") as fh:
             json.dump(dict(image=f, detections=dets), fh, indent=1)
         print(f"{stem}: {len(dets)} boxes", flush=True)
@@ -419,6 +449,8 @@ def main():
     p.add_argument("--classes", default="shape,icon",
                    help="classes to take from the proposals (pictures: 12 real labels, proposals hurt them)")
     p.add_argument("--device", default=None)
+    p.add_argument("--tidy", nargs="?", const="all", choices=["all", "xclass"],
+                   help="apply tidy(): shape floor 0.5 + drop shapes on icons/pictures ('xclass': only the latter)")
     e = sub.add_parser("eval")
     e.add_argument("real", help="data/real/yolo (images/test, labels/test)")
     e.add_argument("--pred", nargs="+", required=True, help="JSON folders")
