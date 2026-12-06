@@ -5,6 +5,24 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-06 — NotebookLM-style generator (`--nlm-ratio`)
+
+**Done**
+- `slidegen/nlm.py`, used by `slidegen.generate --nlm-ratio R --asset-dir assets`: a share R of
+  slides get grid / blueprint / paper-texture / dark "tech" backgrounds, line-art and flat
+  icons (Phosphor, Tabler, Lucide, Twemoji from `assets/icons.npz`), hand-drawn frames, sticky
+  notes, glowing cards and torn paper as `shape`, marker strokes behind titles (`shape`), small
+  icons in front of text lines, and unlabelled watermark pictograms and ink dots. Assets are
+  optional. `--nlm-ratio 0` (default) reproduces earlier datasets exactly.
+  Samples: `docs/img/nlm_samples.png`.
+- `notebooks/train_nlm.ipynb`: renders two pools (2 x 2,500, 60 % NotebookLM style) and trains the
+  same yolo11n R = 0.5 model as the ratio sweep, so the real-slide change is the effect of the
+  style alone.
+- The 20 labelled real slides are now also on Drive (`data/real/yolo`), so Colab notebooks can
+  evaluate on them (the objcls notebook printed nan because they were missing).
+
+---
+
 ## 2026-12-05 — Why real-slide detection is weak; text grouping from OCR
 
 **Done**

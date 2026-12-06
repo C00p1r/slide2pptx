@@ -7,7 +7,7 @@ import uuid
 
 import numpy as np
 
-from . import CANVAS_H as H, CANVAS_W as W, PX_PER_PT, content, fonts
+from . import CANVAS_H as H, CANVAS_W as W, PX_PER_PT, content, fonts, nlm
 
 INSET = 5  # text frame inner margin, px (same on all sides)
 
@@ -82,8 +82,10 @@ def make_text(rng, th, role, x, y, w, max_h, align="l", color=None, bold=None):
 # --------------------------------------------------------------- helpers
 
 class Builder:
-    def __init__(self, rng, th, assets_dir, photo_dir):
+    def __init__(self, rng, th, assets_dir, photo_dir, nlm_assets=None):
         self.rng, self.th, self.assets, self.photo_dir = rng, th, assets_dir, photo_dir
+        self.nlm = nlm_assets is not None          # NotebookLM-style slide (slidegen/nlm.py)
+        self.nlm_assets = nlm_assets or {}
         self.els = []
 
     def add(self, el):
@@ -92,9 +94,27 @@ class Builder:
         return el
 
     def text(self, role, x, y, w, max_h, **kw):
+        if self.nlm and role in ("body", "bullets", "heading") and w > 220 and self.rng.random() < 0.2:
+            return self._text_with_icon(role, x, y, w, max_h, **kw)
         return self.add(make_text(self.rng, self.th, role, x, y, w, max_h, **kw))
 
+    def _text_with_icon(self, role, x, y, w, max_h, **kw):
+        """A small icon in front of the first line ("💡 Key point ..."), as in many AI decks."""
+        size = ROLES[role]["pt"][1] * 96 / 72 * self.rng.uniform(0.9, 1.4)
+        gap = self.rng.uniform(4, 12)
+        el = make_text(self.rng, self.th, role, x + size + gap, y, w - size - gap, max_h, **kw)
+        if el is not None:
+            line_h = el["size_pt"] * 96 / 72 * 1.2
+            self.icon(x + size / 2, y + INSET + line_h / 2, size)
+        return self.add(el)
+
     def shape(self, kind, box, fill, alpha=None, line=None, line_w=0):
+        x, y, w, h = box
+        if (self.nlm and kind in ("rect", "rounded") and fill is not None and w >= 60 and h >= 40
+                and self.rng.random() < 0.5):
+            img, style = nlm.sketch_shape(self.rng, self.th, w, h, fill)
+            return self.add(dict(kind="picture", cls="shape", style=style, box=list(map(float, box)),
+                                 src=self._save(img, "shape")))
         el = dict(kind="shape", cls="shape", shape=kind, box=list(map(float, box)),
                   fill=list(fill) if fill is not None else None, alpha=alpha,
                   line=list(line) if line else None, line_w=line_w)
@@ -115,7 +135,9 @@ class Builder:
                              src=self._save(img, "pic")))
 
     def icon(self, cx, cy, size):
-        img = content.icon(self.rng, self.th)
+        img = nlm.icon(self.rng, self.th, self.nlm_assets) if self.nlm else None
+        if img is None:
+            img = content.icon(self.rng, self.th)
         s = size / max(img.width, img.height)
         w, h = img.width * s, img.height * s
         return self.add(dict(kind="icon", cls="icon", box=[cx - w / 2, cy - h / 2, w, h],
@@ -130,7 +152,15 @@ def _title(b, m, top=None, align="l", max_h=0.24):
     t = b.text("title", m, y, W - 2 * m, H * max_h, align=align,
                color=b.th["accent"] if b.rng.random() < 0.3 else None)
     bottom = (t["box"][1] + t["box"][3]) if t else y
-    if b.rng.random() < 0.35:   # accent bar under the title
+    if t and b.nlm and b.rng.random() < 0.3:   # marker stroke behind the lower half of the title
+        tw = min(t["box"][2], b.rng.uniform(0.4, 1.0) * t["box"][2])
+        hh = t["box"][3] * b.rng.uniform(0.25, 0.45)
+        tx = t["box"][0] + (t["box"][2] - tw) * (0.5 if align == "c" else 0)
+        box = [tx, bottom - hh - 4, tw, hh]
+        hl = dict(kind="picture", cls="shape", style="highlighter", box=box,
+                  src=b._save(nlm.highlighter(b.rng, tw, hh), "hl"))
+        b.els.insert(b.els.index(t), hl)       # drawn first, so the title stays on top
+    elif b.rng.random() < 0.35:   # accent bar under the title
         bw = b.rng.uniform(60, 200)
         bx = m if align == "l" else (W - bw) / 2
         b.shape("rect", [bx, bottom + 4, bw, b.rng.uniform(4, 8)], b.th["accent"])
@@ -430,7 +460,7 @@ LAYOUTS = {
 }
 
 
-def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0):
+def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0, nlm_ratio=0.0, asset_dir=None):
     th = content.random_theme(rng, zh_ratio)
     names = list(LAYOUTS)
     p = np.array([LAYOUTS[n][1] for n in names]); p /= p.sum()
@@ -438,11 +468,16 @@ def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0
     # only draw the extra random number when asked, so ratio 0 reproduces old datasets exactly
     if random_ratio > 0 and rng.random() < random_ratio:
         name = "random"
-    b = Builder(rng, th, assets_dir, photo_dir)
+    # same rule: no extra random number unless asked
+    is_nlm = nlm_ratio > 0 and rng.random() < nlm_ratio
+    b = Builder(rng, th, assets_dir, photo_dir, nlm.load_assets(asset_dir) if is_nlm else None)
     m = float(rng.uniform(44, 96))
     (t_random if name == "random" else LAYOUTS[name][0])(b, m)
     bg = dict(style=th["bg_style"], color=list(th["bg"]))
-    if th["bg_style"] != "solid":
+    if is_nlm:
+        bg["style"] = "nlm"
+        bg["src"] = b._save(nlm.background(rng, th, W, H, b.nlm_assets), "bg")
+    elif th["bg_style"] != "solid":
         img = content.background_image(rng, th, W, H)
         bg["src"] = b._save(img, "bg")
     # keep everything on the canvas
@@ -451,4 +486,4 @@ def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0
         x0, y0 = max(0.0, x), max(0.0, y)
         x1, y1 = min(float(W), x + w), min(float(H), y + h)
         el["box"] = [x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0)]
-    return dict(layout=name, theme={k: v for k, v in th.items()}, background=bg, elements=b.els)
+    return dict(layout=name, nlm=is_nlm, theme={k: v for k, v in th.items()}, background=bg, elements=b.els)
