@@ -30,7 +30,7 @@ All thresholds were chosen on these same 20 slides, so the numbers are a bit opt
 
 Run the full pipeline:
 ```
-python -m rebuild.run IMAGE --detector runs/nlm2/r0.50/weights/last.pt --objcls runs/objcls_cpu700/best.pt
+python -m rebuild.run IMAGE --weights runs/nlm2/r0.50/weights/last.pt --objcls runs/objcls_cpu700/best.pt
 ```
 
 ## To do, in order
