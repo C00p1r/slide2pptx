@@ -50,7 +50,8 @@ def run_batch(job):
         specs = []
         for idx in range(start, start + count):
             rng = np.random.default_rng([a["seed"], idx])
-            specs.append(random_slide(rng, assets, a["photo_dir"], a["zh_ratio"], a["random_ratio"]))
+            specs.append(random_slide(rng, assets, a["photo_dir"], a["zh_ratio"], a["random_ratio"],
+                                      a.get("nlm_ratio", 0.0), a.get("asset_dir")))
         profile = os.path.join(a["tmp"], f"lo_profile_{os.getpid()}")
         modes = ["full", "idmap"] + ([] if a["no_clean"] else ["clean"])
         pages = {}
@@ -99,6 +100,11 @@ def main():
     ap.add_argument("--zh-ratio", type=float, default=0.3, help="share of slides with Chinese text")
     ap.add_argument("--random-ratio", type=float, default=0.0,
                     help="share of slides with fully random placement (domain randomisation), 0-1")
+    ap.add_argument("--nlm-ratio", type=float, default=0.0,
+                    help="share of slides in NotebookLM style (textured / grid backgrounds, line icons, "
+                         "hand-drawn shapes; slidegen/nlm.py)")
+    ap.add_argument("--asset-dir", default=None,
+                    help="icons.npz + textures/ from tools/fetch_assets.py (optional, for --nlm-ratio)")
     ap.add_argument("--ratios", default="0.8,0.1,0.1", help="train,val,test")
     ap.add_argument("--no-clean", action="store_true", help="skip the text-free render (faster)")
     ap.add_argument("--jpg", action="store_true", help="save JPEG instead of PNG (smaller)")
@@ -116,6 +122,7 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="slidegen_")
     args = dict(out=out, seed=a.seed, photo_dir=a.photo_dir, zh_ratio=a.zh_ratio, random_ratio=a.random_ratio,
+                nlm_ratio=a.nlm_ratio, asset_dir=os.path.abspath(a.asset_dir) if a.asset_dir else None,
                 ratios=[float(x) for x in a.ratios.split(",")], no_clean=a.no_clean,
                 ext="jpg" if a.jpg else "png", tmp=tmp)
     jobs = [(s, min(a.batch, a.start + a.n - s), args) for s in range(a.start, a.start + a.n, a.batch)]

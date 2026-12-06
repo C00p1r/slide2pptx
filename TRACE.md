@@ -5,6 +5,92 @@ Newest entries at the top. Format: **Done** / **Issues & fixes** / **Next**.
 
 ---
 
+## 2026-12-06 (evening) — Generator v2: arrows, connectors, frames in frames
+
+**Done**
+- On the 20 real slides, NotebookLM-style YOLO ∪ CV proposals still missed 49 of 106 shapes,
+  mostly arrows, thin connectors and frames inside frames. The generator had almost none.
+- `slidegen/nlm.py`: `arrow()` draws along any path (straight, elbow, bezier curve, elliptic
+  arc), with filled / open / wide heads, double heads, dashes, dot-ended connectors, hand-drawn
+  wobble and glow on dark themes; the box is the tight box of the drawn pixels.
+  `block_arrow()` draws fat block arrows (filled or outline, notched tail).
+- `slidegen/layout.py`, on nlm slides only (all labelled `shape`):
+  - `t_cards`: arrows or connectors across wider gaps (45 %), coloured header bands (30 %),
+    2–3 small boxes stacked inside each card (25 %), one frame around all cards (25 %);
+  - `t_process`: arrows between ovals / rounded steps (60 %);
+  - `t_random`: an `arrow` element kind;
+  - new `flow` layout (30 % of nlm template slides): a row of boxes with arrows and an optional
+    cycle arc back to the start, a cycle of boxes joined by arcs, hub-and-spoke, or a column of
+    steps; sometimes framed.
+- Old datasets still reproduce: with `--nlm-ratio 0` the labels are byte-identical to before.
+- `notebooks/train_nlm2.ipynb`: same recipe as `train_nlm.ipynb` with new pools
+  (`pool_nlm2_*`, seeds 12/13) into `runs/nlm2`, compared with plain and NotebookLM v1.
+  Samples: `docs/img/nlm2_samples.jpg`.
+
+**Result** (`results/nlm2_real.md`, 20 real slides): shape AP50 0.32 → 0.58 and recall
+0.22 → 0.58 against v1; mAP50 over all classes 0.441 → 0.507, best so far. With the CV
+proposals, shape recall 0.47 → 0.73 and mean AP50 0.503 → 0.543. Pictures got worse
+(12 labels, 1–2 boxes).
+
+## 2026-12-06 — NotebookLM-style generator (`--nlm-ratio`)
+
+**Done**
+- `slidegen/nlm.py`, used by `slidegen.generate --nlm-ratio R --asset-dir assets`: a share R of
+  slides get grid / blueprint / paper-texture / dark "tech" backgrounds, line-art and flat
+  icons (Phosphor, Tabler, Lucide, Twemoji from `assets/icons.npz`), hand-drawn frames, sticky
+  notes, glowing cards and torn paper as `shape`, marker strokes behind titles (`shape`), small
+  icons in front of text lines, and unlabelled watermark pictograms and ink dots. Assets are
+  optional. `--nlm-ratio 0` (default) reproduces earlier datasets exactly.
+  Samples: `docs/img/nlm_samples.png`.
+- `notebooks/train_nlm.ipynb`: renders two pools (2 x 2,500, 60 % NotebookLM style) and trains the
+  same yolo11n R = 0.5 model as the ratio sweep, so the real-slide change is the effect of the
+  style alone.
+- The 20 labelled real slides are now also on Drive (`data/real/yolo`), so Colab notebooks can
+  evaluate on them (the objcls notebook printed nan because they were missing).
+
+---
+
+## 2026-12-05 — Why real-slide detection is weak; text grouping from OCR
+
+**Done**
+- Diagnosis (thread "Diagnose poor detection on real slides"): not too few steps (synthetic val
+  mAP50-95 0.946 at epoch 20, 0.963 at 30), not missing preprocessing (YOLO letterboxes; train and
+  test both 1280). The sim2real augmentation covers pixel-level differences, not content: synthetic
+  icons are 80 % colour emoji, NotebookLM icons are line art and illustrations. Real recall is the
+  loss (0.45): 27 icons, 41 shapes and 51 text blocks are never detected at conf 0.25.
+- Text blocks now come from the OCR lines (`build_blocks(group_by="ocr")`, the new default):
+  lines are grouped by spacing, alignment, size and colour; the detector only marks titles and
+  pictures (picture/icon boxes hide text only at conf >= 0.6); without a detector title box the
+  biggest block in the top 30 % becomes the title. `_merge_row` no longer joins pieces of
+  different colour (neighbouring captions).
+- `tools/eval_text_blocks.py`: block recall / precision / F1 on the 20 labelled slides
+  (IoU >= 0.5 against the label boxes).
+
+| text blocks (20 real slides, 206 title+text labels) | R | P | F1 | titles right |
+|---|---|---|---|---|
+| before: grouping by YOLO R=0.5 box | 0.714 | 0.758 | 0.735 | 12/17 |
+| after: same, with alignment + colour rules | 0.743 | 0.757 | 0.750 | 12/17 |
+| after: OCR grouping, no detector | 0.796 | 0.759 | 0.777 | 11/17 |
+| after: OCR grouping + YOLO classes (default) | 0.777 | 0.780 | **0.779** | 13/17 |
+
+For comparison, YOLO's own text boxes find 0.60 of text blocks and 0.71 of titles.
+The rules were tuned on these same 20 slides, so the numbers are slightly optimistic.
+
+- **Proposals + CNN classifier for shapes and icons** (`detector/proposals.py`,
+  `detector/objcls.py`, `notebooks/train_objcls.ipynb`). Boxes come from plain image
+  processing (colour distance to a median-blurred background with Otsu, plus Canny edges, OCR
+  text masked out, contours); a small CNN trained on crops of synthetic slides labels each one
+  background / shape / picture / icon. Proposals cover 0.62 of real icons and 0.54 of shapes
+  (YOLO 0.34 / 0.25). Added to YOLO's boxes, on the 20 real slides: icon AP50 0.33 -> 0.50,
+  shape 0.28 -> 0.33, mean AP50 0.459 -> 0.503 (`results/objcls/real20.md`; first CPU run on
+  700 slides). `rebuild.run` and the demo take `--objcls weights.pt` to use it.
+
+**Issues & fixes**
+- Remaining misses: tilted lines (kept in the image by design), single glyphs inside diagrams
+  (OCR drops lone characters below 0.9 confidence), icons inside the first line's ink box.
+
+---
+
 ## 2026-12-02 — Rebuilder v3: Camera_08 / CFG_03 / NPDA_09 fixes
 
 Cooper pointed at three v2 comparisons that still looked wrong.

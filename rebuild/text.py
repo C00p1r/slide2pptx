@@ -191,7 +191,7 @@ def _merge_row(styles):
             vov = min(y + h, py + ph) - max(y, py)
             gap = x - (px + pw)
             if (not s.vertical and not p.vertical and vov > 0.6 * min(h, ph) and -0.6 * min(w, pw) < gap < 0.8 * max(s.size_px, p.size_px)
-                    and 0.75 < s.size_px / p.size_px < 1.33):
+                    and 0.75 < s.size_px / p.size_px < 1.33 and _same_colour(s, p)):
                 sep = "" if CJK.search(p.text[-1:] + s.text[:1]) else " "
                 old_ink, (px, py, pw, ph) = p.ink_mask, p.ink
                 x0, y0 = min(px, x), min(py, y)
@@ -220,8 +220,24 @@ def _merge_row(styles):
     return out
 
 
+def _same_colour(a, b, tol=90.0):
+    """Neighbouring captions in different colours are different blocks."""
+    if a.palette or b.palette:      # multi-colour lines: colour says nothing
+        return True
+    return float(np.linalg.norm(np.subtract(a.color, b.color, dtype=float))) < tol
+
+
+def _aligned(l, p, em):
+    """Stacked lines of one paragraph share a left edge, a centre or a right edge."""
+    x, _, w, _ = l.ink
+    px, _, pw, _ = p.ink
+    tol = 0.8 * em
+    return (abs(x - px) < tol or abs((x + w / 2) - (px + pw / 2)) < tol or abs((x + w) - (px + pw)) < tol
+            or (x >= px - tol and x + w <= px + pw + tol))     # a short last line inside the one above
+
+
 def _group(lines):
-    """Cluster lines into paragraphs: stacked, overlapping horizontally, similar height."""
+    """Cluster lines into paragraphs: stacked, aligned, similar height and colour."""
     lines = sorted(lines, key=lambda l: (l.ink[1], l.ink[0]))
     groups = []
     for l in lines:
@@ -230,10 +246,12 @@ def _group(lines):
         for g in groups:
             p = g[-1]
             px, py, pw, ph = p.ink
+            em = max(p.size_px, l.size_px)
             gap = y - (py + ph)
             ov = min(x + w, px + pw) - max(x, px)
             same_size = 0.75 < l.size_px / p.size_px < 1.33 and not (l.vertical or p.vertical)
-            if -0.3 * h < gap < 0.9 * max(p.size_px, l.size_px) and ov > 0.3 * min(w, pw) and same_size:
+            if (-0.3 * h < gap < 0.9 * em and ov > 0.3 * min(w, pw) and same_size
+                    and _aligned(l, p, em) and _same_colour(l, p)):
                 best = g
                 break
         if best is None:
@@ -243,12 +261,36 @@ def _group(lines):
     return groups
 
 
-def build_blocks(img, lines, dets, keep_orphans=True, max_angle=3.0):
-    """-> list[Block]."""
+def build_blocks(img, lines, dets, keep_orphans=True, max_angle=3.0, group_by="ocr", pic_conf=0.6):
+    """-> list[Block].
+
+    group_by="ocr" (default): lines are grouped into paragraphs from the OCR lines alone
+    (spacing, alignment, size, colour); detector boxes only mark titles and pictures. On the
+    20 labelled real slides this finds more text blocks than grouping by detector box
+    (block F1 0.78 vs 0.75), because detector text boxes on real slides are often loose or merged.
+    group_by="det": the older behaviour, lines inside one detector text box form one block.
+    """
     text_dets = [d for d in dets if d["cls"] in ("title", "text")]
     pic_dets = [d for d in dets if d["cls"] in ("picture", "icon")]
     # tilted text (stamps, collages) stays in the picture
     styles = _merge_row([line_style(img, ln) for ln in lines if abs(ln.angle) <= max_angle])
+    if group_by == "ocr":
+        keep = [st for st in styles if keep_orphans or any(_center_in(st.ink, d) for d in text_dets)]
+        # text inside a picture stays in the picture, but only when the detector is sure: on real
+        # slides low-confidence picture/icon boxes often cover real text
+        keep = [st for st in keep if any(_center_in(st.ink, d) for d in text_dets)
+                or not any(_center_in(st.ink, d, pad=-2) and d["conf"] >= pic_conf for d in pic_dets)]
+        blocks = []
+        for g in _group(keep):
+            b = Block("text", g)
+            hits = [d for d in text_dets if _center_in(b.box, d)]
+            if hits:
+                b.det = max(hits, key=lambda d: d["conf"])
+                b.cls = b.det["cls"]
+            blocks.append(b)
+        if not any(b.cls == "title" for b in blocks):
+            pick_title(blocks, img.shape[0])
+        return blocks
     by_det = {}
     for st in styles:
         inside = [d for d in text_dets if _center_in(st.ink, d)]
@@ -261,6 +303,21 @@ def build_blocks(img, lines, dets, keep_orphans=True, max_angle=3.0):
     for d, sts in by_det.values():
         for g in _group(sts):
             blocks.append(Block(d["cls"] if d else "text", g, d))
+    return blocks
+
+
+def pick_title(blocks, img_h, top=0.3, ratio=1.15):
+    """Without a detector: the title is the block with the biggest text that starts in the top
+    part of the slide, if its text is clearly bigger than the slide's typical text."""
+    if not blocks:
+        return blocks
+    size = lambda b: float(np.median([s.size_px for s in b.lines]))   # noqa: E731
+    typical = float(np.median([size(b) for b in blocks]))
+    cand = [b for b in blocks if b.box[1] < top * img_h and not any(s.vertical for s in b.lines)]
+    if cand:
+        best = max(cand, key=size)
+        if size(best) >= ratio * typical or len(blocks) == 1:
+            best.cls = "title"
     return blocks
 
 

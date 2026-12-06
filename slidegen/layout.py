@@ -7,7 +7,7 @@ import uuid
 
 import numpy as np
 
-from . import CANVAS_H as H, CANVAS_W as W, PX_PER_PT, content, fonts
+from . import CANVAS_H as H, CANVAS_W as W, PX_PER_PT, content, fonts, nlm
 
 INSET = 5  # text frame inner margin, px (same on all sides)
 
@@ -82,8 +82,10 @@ def make_text(rng, th, role, x, y, w, max_h, align="l", color=None, bold=None):
 # --------------------------------------------------------------- helpers
 
 class Builder:
-    def __init__(self, rng, th, assets_dir, photo_dir):
+    def __init__(self, rng, th, assets_dir, photo_dir, nlm_assets=None):
         self.rng, self.th, self.assets, self.photo_dir = rng, th, assets_dir, photo_dir
+        self.nlm = nlm_assets is not None          # NotebookLM-style slide (slidegen/nlm.py)
+        self.nlm_assets = nlm_assets or {}
         self.els = []
 
     def add(self, el):
@@ -92,9 +94,27 @@ class Builder:
         return el
 
     def text(self, role, x, y, w, max_h, **kw):
+        if self.nlm and role in ("body", "bullets", "heading") and w > 220 and self.rng.random() < 0.2:
+            return self._text_with_icon(role, x, y, w, max_h, **kw)
         return self.add(make_text(self.rng, self.th, role, x, y, w, max_h, **kw))
 
+    def _text_with_icon(self, role, x, y, w, max_h, **kw):
+        """A small icon in front of the first line ("💡 Key point ..."), as in many AI decks."""
+        size = ROLES[role]["pt"][1] * 96 / 72 * self.rng.uniform(0.9, 1.4)
+        gap = self.rng.uniform(4, 12)
+        el = make_text(self.rng, self.th, role, x + size + gap, y, w - size - gap, max_h, **kw)
+        if el is not None:
+            line_h = el["size_pt"] * 96 / 72 * 1.2
+            self.icon(x + size / 2, y + INSET + line_h / 2, size)
+        return self.add(el)
+
     def shape(self, kind, box, fill, alpha=None, line=None, line_w=0):
+        x, y, w, h = box
+        if (self.nlm and kind in ("rect", "rounded") and fill is not None and w >= 60 and h >= 40
+                and self.rng.random() < 0.5):
+            img, style = nlm.sketch_shape(self.rng, self.th, w, h, fill)
+            return self.add(dict(kind="picture", cls="shape", style=style, box=list(map(float, box)),
+                                 src=self._save(img, "shape")))
         el = dict(kind="shape", cls="shape", shape=kind, box=list(map(float, box)),
                   fill=list(fill) if fill is not None else None, alpha=alpha,
                   line=list(line) if line else None, line_w=line_w)
@@ -115,11 +135,46 @@ class Builder:
                              src=self._save(img, "pic")))
 
     def icon(self, cx, cy, size):
-        img = content.icon(self.rng, self.th)
+        img = nlm.icon(self.rng, self.th, self.nlm_assets) if self.nlm else None
+        if img is None:
+            img = content.icon(self.rng, self.th)
         s = size / max(img.width, img.height)
         w, h = img.width * s, img.height * s
         return self.add(dict(kind="icon", cls="icon", box=[cx - w / 2, cy - h / 2, w, h],
                              src=self._save(img, "icon")))
+
+    def arrow(self, p0, p1, **kw):
+        """NotebookLM-style arrow / connector from p0 to p1, labelled shape."""
+        img, box, style = nlm.random_arrow(self.rng, self.th, p0, p1, **kw)
+        if img is None:
+            return None
+        return self.add(dict(kind="picture", cls="shape", style=style, box=list(map(float, box)),
+                             src=self._save(img, "arrow")))
+
+    def path_arrow(self, path, color, style, **kw):
+        r = nlm.arrow(self.rng, self.th, path, color, **kw)
+        if r is None:
+            return None
+        return self.add(dict(kind="picture", cls="shape", style=style, box=list(map(float, r[1])),
+                             src=self._save(r[0], "arrow")))
+
+    def block_arrow(self, box, direction, fill):
+        img = nlm.block_arrow(self.rng, self.th, box[2], box[3], direction, fill)
+        return self.add(dict(kind="picture", cls="shape", style="arrow_block", box=list(map(float, box)),
+                             src=self._save(img, "arrow")))
+
+    def frame(self, box, at=None):
+        """Outline-only container frame (a frame around other frames). Inserted at index `at`
+        so it is drawn behind what it encloses."""
+        th = self.th
+        el = dict(kind="shape", cls="shape", shape=self.card_kind(), box=list(map(float, box)),
+                  fill=list(th["card"]) if self.rng.random() < 0.3 else None, alpha=None,
+                  line=list(th["accent"] if self.rng.random() < 0.5 else th["muted"]),
+                  line_w=float(self.rng.uniform(1.0, 3.0)))
+        if el["shape"] == "rounded":
+            el["radius"] = float(self.rng.uniform(0.02, 0.08))
+        self.els.insert(len(self.els) if at is None else at, el)
+        return el
 
     def card_kind(self):
         return "rounded" if self.th["rounded"] else "rect"
@@ -130,7 +185,15 @@ def _title(b, m, top=None, align="l", max_h=0.24):
     t = b.text("title", m, y, W - 2 * m, H * max_h, align=align,
                color=b.th["accent"] if b.rng.random() < 0.3 else None)
     bottom = (t["box"][1] + t["box"][3]) if t else y
-    if b.rng.random() < 0.35:   # accent bar under the title
+    if t and b.nlm and b.rng.random() < 0.3:   # marker stroke behind the lower half of the title
+        tw = min(t["box"][2], b.rng.uniform(0.4, 1.0) * t["box"][2])
+        hh = t["box"][3] * b.rng.uniform(0.25, 0.45)
+        tx = t["box"][0] + (t["box"][2] - tw) * (0.5 if align == "c" else 0)
+        box = [tx, bottom - hh - 4, tw, hh]
+        hl = dict(kind="picture", cls="shape", style="highlighter", box=box,
+                  src=b._save(nlm.highlighter(b.rng, tw, hh), "hl"))
+        b.els.insert(b.els.index(t), hl)       # drawn first, so the title stays on top
+    elif b.rng.random() < 0.35:   # accent bar under the title
         bw = b.rng.uniform(60, 200)
         bx = m if align == "l" else (W - bw) / 2
         b.shape("rect", [bx, bottom + 4, bw, b.rng.uniform(4, 8)], b.th["accent"])
@@ -201,19 +264,47 @@ def t_cards(b, m):
     grid = k == 4 and rng.random() < 0.4
     cols, rows = (2, 2) if grid else (k, 1)
     gap = rng.uniform(16, 36)
-    cw = (W - 2 * m - gap * (cols - 1)) / cols
-    ch = (H - y - m - gap * (rows - 1)) / rows
+    # NotebookLM extras (drawn only on nlm slides, so old datasets reproduce)
+    connect = b.nlm and rng.random() < 0.45     # arrows / connectors between cards
+    header = b.nlm and rng.random() < 0.3       # coloured header band = frame inside the card
+    inner = b.nlm and rng.random() < 0.25       # small boxes stacked inside the card
+    container = b.nlm and rng.random() < 0.25   # one frame around all cards
+    if connect:
+        gap = rng.uniform(46, 90)
+    if container:
+        y += 14
+        m2 = m + rng.uniform(12, 24)
+    else:
+        m2 = m
+    at = len(b.els)
+    cw = (W - 2 * m2 - gap * (cols - 1)) / cols
+    ch = (H - y - m2 - gap * (rows - 1)) / rows
     ch = min(ch, rng.uniform(0.7, 1.0) * ch + 40)
     outline = th["muted"] if rng.random() < 0.3 else None
-    with_icon = rng.random() < 0.85
+    with_icon = rng.random() < 0.85 and not header
     fit_cards = rows == 1 and rng.random() < 0.6
     cards, bottoms = [], []
     for i in range(k):
-        cx = m + (i % cols) * (cw + gap)
+        cx = m2 + (i % cols) * (cw + gap)
         cy = y + (i // cols) * (ch + gap)
         card = b.shape(b.card_kind(), [cx, cy, cw, ch], th["card"], line=outline, line_w=1)
         pad = rng.uniform(14, 26)
         iy = cy + pad
+        if header:
+            bh = rng.uniform(42, 64)
+            b.shape("rect" if rng.random() < 0.6 else b.card_kind(), [cx, cy, cw, bh],
+                    th["accent"] if i % 2 == 0 or rng.random() < 0.5 else th["accent2"])
+            b.text("heading", cx + pad * 0.6, cy + 4, cw - 1.2 * pad, bh - 6,
+                   color=(255, 255, 255) if rng.random() < 0.8 else th["text"])
+            iy = cy + bh + pad * 0.6
+            if inner:
+                iy = _inner_boxes(b, cx + pad * 0.6, iy, cw - 1.2 * pad, cy + ch - iy - pad * 0.6)
+            else:
+                body = b.text("body", cx + pad, iy, cw - 2 * pad, cy + ch - iy - pad)
+                iy = body["box"][1] + body["box"][3] if body else iy
+            cards.append(card)
+            bottoms.append(iy + pad)
+            continue
         if with_icon:
             size = min(56, ch * 0.22)
             icx = cx + pad + size / 2 if rng.random() < 0.6 else cx + cw / 2
@@ -227,12 +318,63 @@ def t_cards(b, m):
         hd = b.text("heading", cx + pad, iy, cw - 2 * pad, ch * 0.3)
         if hd:
             iy = hd["box"][1] + hd["box"][3] + 4
+        if inner:
+            iy = _inner_boxes(b, cx + pad * 0.6, iy, cw - 1.2 * pad, cy + ch - iy - pad * 0.6)
+            cards.append(card)
+            bottoms.append(iy + pad)
+            continue
         body = b.text("body", cx + pad, iy, cw - 2 * pad, cy + ch - iy - pad)
         cards.append(card)
         bottoms.append((body["box"][1] + body["box"][3] if body else iy) + pad)
     if fit_cards:                   # shrink all cards to the tallest content
         for card in cards:
             card["box"][3] = min(card["box"][3], max(bottoms) - card["box"][1])
+    if connect:
+        _connect_row(b, [c["box"] for c in cards[:cols]])
+        if rows == 2:
+            _connect_row(b, [c["box"] for c in cards[cols:]])
+    if container:
+        x0 = min(c["box"][0] for c in cards) - (m2 - m)
+        y0 = min(c["box"][1] for c in cards) - (m2 - m)
+        x1 = max(c["box"][0] + c["box"][2] for c in cards) + (m2 - m)
+        y1 = max(c["box"][1] + c["box"][3] for c in cards) + (m2 - m)
+        b.frame([x0, y0, x1 - x0, min(y1, H - 4) - y0], at=at)
+
+
+def _inner_boxes(b, x, y, w, max_h):
+    """2-3 small filled boxes stacked inside a card, each with a short text: frame in a frame."""
+    rng, th = b.rng, b.th
+    n = int(rng.integers(2, 4))
+    gap = rng.uniform(8, 14)
+    bh = min(70.0, (max_h - gap * (n - 1)) / n)
+    if bh < 34 or w < 60:
+        return y
+    fill = th["bg"] if rng.random() < 0.5 else th["accent2"]
+    for j in range(n):
+        by = y + j * (bh + gap)
+        b.shape(b.card_kind(), [x, by, w, bh], fill)
+        b.text("caption" if rng.random() < 0.5 else "body", x + 8, by + 4, w - 16, bh - 8)
+    return y + n * (bh + gap) - gap
+
+
+def _connect_row(b, boxes):
+    """Arrows or connector lines across the gaps between neighbouring boxes in a row."""
+    rng, th = b.rng, b.th
+    color = th["accent"] if rng.random() < 0.6 else th["muted"]
+    fy = rng.uniform(0.3, 0.6)
+    style = str(rng.choice(["line", "line", "connector", "dashed", "block", "curve"]))
+    for a, c in zip(boxes, boxes[1:]):
+        x0, x1 = a[0] + a[2], c[0]
+        g = x1 - x0
+        if g < 24:
+            continue
+        cy = min(a[1] + a[3] * fy, c[1] + c[3] * fy)
+        if style == "block":
+            bw, bh = g * rng.uniform(0.5, 0.8), rng.uniform(22, 40)
+            b.block_arrow([x0 + (g - bw) / 2, cy - bh / 2, bw, bh], "r", color)
+        else:
+            m = rng.uniform(4, 10)
+            b.arrow((x0 + m, cy), (x1 - m, cy), color=color, kinds=[style])
 
 
 def t_hero(b, m):
@@ -319,7 +461,16 @@ def t_process(b, m):
     sh = min(90, cw * 0.6) if kind == "oval" else 70
     sw = sh if kind == "oval" else cw
     step_icons = rng.random() < 0.4
-    if kind == "oval" and rng.random() < 0.7:     # connector line behind circles
+    if b.nlm and kind != "chevron" and rng.random() < 0.6:   # arrows between steps
+        steps = []
+        for i in range(k):
+            sx = m + i * (cw + gap) + (cw - sw) / 2
+            steps.append([sx, y, sw, sh])
+        if sw > cw - 40:          # widen gaps so an arrow fits
+            sw = cw - 40
+            steps = [[m + i * (cw + gap) + 20, y, sw, sh] for i in range(k)]
+        _connect_row(b, steps)
+    elif kind == "oval" and rng.random() < 0.7:     # connector line behind circles
         b.shape("rect", [m + cw / 2, y + sh / 2 - 2, W - 2 * m - cw, 4], th["muted"])
     for i in range(k):
         cx = m + i * (cw + gap)
@@ -363,6 +514,121 @@ def t_iconlist(b, m):
             b.text("body", tx, ty, cx + cw - tx, cy + rh - ty)
 
 
+def _node(b, box, filled):
+    """A box in a diagram: card or accent fill, optional icon, a heading or label inside."""
+    rng, th = b.rng, b.th
+    x, y, w, h = box
+    fill = th["accent"] if filled else th["card"]
+    b.shape(b.card_kind() if rng.random() < 0.8 else "oval", box, fill,
+            line=th["muted"] if not filled and rng.random() < 0.4 else None, line_w=1)
+    col = (255, 255, 255) if filled else None
+    ty = y + 8
+    if h > 90 and w > 70 and rng.random() < 0.5:
+        size = min(44, h * 0.3)
+        b.icon(x + w / 2, y + 8 + size / 2, size)
+        ty += size + 6
+    b.text("heading", x + 8, ty, w - 16, y + h - ty - 6, align="c", color=col)
+
+
+def t_flow(b, m):
+    """Diagram slides (nlm only): boxes joined by arrows, cycles, hub-and-spoke, frames in frames.
+
+    The arrows are what the detector missed most on real NotebookLM slides (TRACE 2026-12-06).
+    """
+    rng, th = b.rng, b.th
+    y = _title(b, m)
+    kind = str(rng.choice(["row", "row", "cycle", "hub", "column"]))
+    filled = rng.random() < 0.5
+    at = len(b.els)
+    if kind == "row":
+        k = int(rng.integers(3, 6))
+        gap = rng.uniform(50, 100)
+        cw = (W - 2 * m - gap * (k - 1)) / k
+        loop = rng.random() < 0.45
+        avail = H - y - m - (110 if loop else 0)
+        ch = min(avail, rng.uniform(90, 220))
+        by = y + (avail - ch) * rng.uniform(0, 0.4)
+        boxes = [[m + i * (cw + gap), by, cw, ch] for i in range(k)]
+        for bx in boxes:
+            _node(b, bx, filled)
+        _connect_row(b, boxes)
+        bottom = boxes[0][1] + ch
+        if loop:                                 # cycle arrow under the row, back to the start
+            x0 = boxes[0][0] + cw / 2
+            x1 = boxes[-1][0] + cw / 2
+            ry = rng.uniform(40, min(100, H - m - bottom - 10))
+            path = nlm.path_arc((x0 + x1) / 2, bottom + 8, (x1 - x0) / 2, ry, 0, 180)
+            b.path_arrow(path, th["accent"] if rng.random() < 0.6 else th["muted"], "arrow_cycle",
+                         width=float(rng.choice([2, 3, 4, 6])), head=str(rng.choice(["tri", "wide", "open"])),
+                         dashed=rng.random() < 0.3, glow=th["dark"] and rng.random() < 0.4)
+            if rng.random() < 0.6:
+                b.text("caption", (x0 + x1) / 2 - 150, bottom + 8 + ry * 0.35, 300, ry * 0.6, align="c")
+        else:
+            for bx in boxes:
+                if bottom + 60 < H - m:
+                    b.text("body", bx[0], bottom + 10, cw, H - m - bottom - 10, align="c")
+    elif kind == "cycle":
+        n = int(rng.integers(3, 7))
+        cx, cy = W / 2, (y + H - m) / 2
+        ry = (H - m - y) / 2 - 50
+        rx = min(W / 2 - m - 90, ry * rng.uniform(1.2, 2.2))
+        nw, nh = rng.uniform(130, 190), rng.uniform(60, 90)
+        a0 = rng.uniform(-90, -60)
+        angs = [a0 + 360 * i / n for i in range(n)]
+        for a in angs:
+            px, py = cx + rx * np.cos(np.radians(a)), cy + ry * np.sin(np.radians(a))
+            _node(b, [px - nw / 2, py - nh / 2, nw, nh], filled)
+        color = th["accent"] if rng.random() < 0.6 else th["muted"]
+        width = float(rng.choice([2, 3, 4]))
+        head = str(rng.choice(["tri", "open", "wide"]))
+        trim = np.degrees(max(nw, nh) * 0.5 / max(rx, ry)) + 2
+        for a in angs:
+            path = nlm.path_arc(cx, cy, rx, ry, a + trim, a + 360 / n - trim, n=30)
+            b.path_arrow(path, color, "arrow_cycle", width=width, head=head)
+        if rng.random() < 0.6:
+            b.text("heading", cx - rx * 0.5, cy - 30, rx, 60, align="c")
+    elif kind == "hub":
+        k = int(rng.integers(2, 5))
+        hw, hh = rng.uniform(180, 280), rng.uniform(90, 160)
+        hx, hy = m, (y + H - m) / 2 - hh / 2
+        _node(b, [hx, hy, hw, hh], True)
+        bw = rng.uniform(260, 420)
+        bx = W - m - bw
+        gap = rng.uniform(14, 30)
+        bh = min(110.0, (H - m - y - gap * (k - 1)) / k)
+        y0 = (y + H - m) / 2 - (k * bh + (k - 1) * gap) / 2
+        style = str(rng.choice(["elbow", "line", "curve"]))
+        color = th["accent"] if rng.random() < 0.6 else th["muted"]
+        for i in range(k):
+            by = y0 + i * (bh + gap)
+            _node(b, [bx, by, bw, bh], filled and rng.random() < 0.5)
+            b.arrow((hx + hw + 8, hy + hh / 2), (bx - 8, by + bh / 2), color=color, kinds=[style])
+    else:                                        # column: steps top to bottom, text beside each
+        k = int(rng.integers(3, 5))
+        gap = rng.uniform(34, 56)
+        bh = (H - m - y - gap * (k - 1)) / k
+        bw = rng.uniform(220, 360)
+        bx = m + rng.uniform(0, 60)
+        color = th["accent"] if rng.random() < 0.6 else th["muted"]
+        for i in range(k):
+            by = y + i * (bh + gap)
+            _node(b, [bx, by, bw, bh], filled)
+            b.text("body", bx + bw + 30, by, W - m - bx - bw - 30, bh)
+            if i < k - 1:
+                if rng.random() < 0.3:
+                    b.block_arrow([bx + bw / 2 - 14, by + bh + 4, 28, gap - 8], "d", color)
+                else:
+                    b.arrow((bx + bw / 2, by + bh + 4), (bx + bw / 2, by + bh + gap - 4), color=color,
+                            kinds=["line", "dashed", "connector"])
+    if rng.random() < 0.25 and len(b.els) > at:  # frame around the whole diagram
+        bx = [el["box"] for el in b.els[at:]]
+        x0 = max(4, min(v[0] for v in bx) - 16)
+        y0 = max(4, min(v[1] for v in bx) - 16)
+        x1 = min(W - 4, max(v[0] + v[2] for v in bx) + 16)
+        y1 = min(H - 4, max(v[1] + v[3] for v in bx) + 16)
+        b.frame([x0, y0, x1 - x0, y1 - y0], at=at)
+
+
 def _overlaps(box, placed, pad=8):
     x, y, w, h = box
     for px, py, pw, ph in placed:
@@ -391,7 +657,21 @@ def t_random(b, m):
     for _ in range(n * 6):                       # attempts
         if len(placed) > n:
             break
-        kind = rng.choice(["text", "text", "shape", "picture", "icon", "card"])
+        kind = rng.choice(["text", "text", "shape", "picture", "icon", "card"] + (["arrow"] if b.nlm else []))
+        if kind == "arrow":
+            L = rng.uniform(50, 320)
+            a = rng.uniform(0, 2 * np.pi) if rng.random() < 0.4 else rng.choice([0, np.pi / 2, np.pi, -np.pi / 2])
+            p0 = (rng.uniform(20, W - 20), rng.uniform(20, H - 20))
+            p1 = (p0[0] + L * np.cos(a), p0[1] + L * np.sin(a))
+            pad = 16
+            box = [min(p0[0], p1[0]) - pad, min(p0[1], p1[1]) - pad, abs(p1[0] - p0[0]) + 2 * pad,
+                   abs(p1[1] - p0[1]) + 2 * pad]
+            if 0 <= box[0] and box[0] + box[2] <= W and 0 <= box[1] and box[1] + box[3] <= H \
+                    and not _overlaps(box, placed):
+                el = b.arrow(p0, p1)
+                if el:
+                    placed.append(el["box"])
+            continue
         if kind == "icon":
             size = rng.uniform(28, 120)
             box = [rng.uniform(0, W - size), rng.uniform(0, H - size), size, size]
@@ -430,7 +710,7 @@ LAYOUTS = {
 }
 
 
-def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0):
+def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0, nlm_ratio=0.0, asset_dir=None):
     th = content.random_theme(rng, zh_ratio)
     names = list(LAYOUTS)
     p = np.array([LAYOUTS[n][1] for n in names]); p /= p.sum()
@@ -438,11 +718,18 @@ def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0
     # only draw the extra random number when asked, so ratio 0 reproduces old datasets exactly
     if random_ratio > 0 and rng.random() < random_ratio:
         name = "random"
-    b = Builder(rng, th, assets_dir, photo_dir)
+    # same rule: no extra random number unless asked
+    is_nlm = nlm_ratio > 0 and rng.random() < nlm_ratio
+    if is_nlm and name != "random" and rng.random() < 0.3:
+        name = "flow"                            # diagram slide with arrows, nlm only
+    b = Builder(rng, th, assets_dir, photo_dir, nlm.load_assets(asset_dir) if is_nlm else None)
     m = float(rng.uniform(44, 96))
-    (t_random if name == "random" else LAYOUTS[name][0])(b, m)
+    (t_random if name == "random" else t_flow if name == "flow" else LAYOUTS[name][0])(b, m)
     bg = dict(style=th["bg_style"], color=list(th["bg"]))
-    if th["bg_style"] != "solid":
+    if is_nlm:
+        bg["style"] = "nlm"
+        bg["src"] = b._save(nlm.background(rng, th, W, H, b.nlm_assets), "bg")
+    elif th["bg_style"] != "solid":
         img = content.background_image(rng, th, W, H)
         bg["src"] = b._save(img, "bg")
     # keep everything on the canvas
@@ -451,4 +738,4 @@ def random_slide(rng, assets_dir, photo_dir=None, zh_ratio=0.3, random_ratio=0.0
         x0, y0 = max(0.0, x), max(0.0, y)
         x1, y1 = min(float(W), x + w), min(float(H), y + h)
         el["box"] = [x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0)]
-    return dict(layout=name, theme={k: v for k, v in th.items()}, background=bg, elements=b.els)
+    return dict(layout=name, nlm=is_nlm, theme={k: v for k, v in th.items()}, background=bg, elements=b.els)
